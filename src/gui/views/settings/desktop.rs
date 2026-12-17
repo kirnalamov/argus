@@ -31,6 +31,13 @@ impl DesktopUi {
             draft.language = Some(language);
         }
     }
+
+    /// The same for what is switched elsewhere meanwhile.
+    pub fn change(&mut self, change: impl Fn(&mut DesktopConfig)) {
+        if let Some(draft) = &mut self.draft {
+            change(draft);
+        }
+    }
 }
 
 impl Dashboard {
@@ -48,7 +55,7 @@ impl Dashboard {
         }
         let mut shows = self.shown_on_desktop();
         match told {
-            Told::Open => {}
+            Told::Open | Told::Quit => {}
             Told::Moved { place, screen } => {
                 shows.clock_place = Some(place);
                 shows.clock_screen = screen;

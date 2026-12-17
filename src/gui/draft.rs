@@ -15,6 +15,8 @@ pub enum Mode {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Draft {
     pub mode: Mode,
+    /// Argus finds the adapter by itself.
+    pub auto: bool,
     pub interface: String,
     pub is_prefix: bool,
     pub system_proxy: bool,
@@ -36,6 +38,7 @@ impl Default for Draft {
     fn default() -> Self {
         Self {
             mode: Mode::Tunnel,
+            auto: true,
             interface: String::new(),
             is_prefix: false,
             system_proxy: false,
@@ -59,12 +62,11 @@ impl Draft {
         match &config.route {
             SecureRoute::Tunnel(selector) => {
                 draft.mode = Mode::Tunnel;
-                let (text, is_prefix) = match selector {
-                    TunnelSelector::Name(text) => (text, false),
-                    TunnelSelector::Prefix(text) => (text, true),
-                };
-                draft.interface = text.clone();
-                draft.is_prefix = is_prefix;
+                draft.auto = *selector == TunnelSelector::Auto;
+                draft.is_prefix = matches!(selector, TunnelSelector::Prefix(_));
+                if let TunnelSelector::Name(text) | TunnelSelector::Prefix(text) = selector {
+                    draft.interface.clone_from(text);
+                }
             }
             SecureRoute::Proxy(proxy) => {
                 draft.mode = Mode::Proxy;
@@ -95,6 +97,7 @@ impl Draft {
     /// `base` supplies everything that is not part of the draft.
     pub fn build(&self, base: Option<&Config>) -> Result<Config, String> {
         let route = match self.mode {
+            Mode::Tunnel if self.auto => SecureRoute::Tunnel(TunnelSelector::Auto),
             Mode::Tunnel => {
                 let name = self.interface.trim();
                 if name.is_empty() {
@@ -186,6 +189,7 @@ mod tests {
         for text in [
             include_str!("../../config.example.toml"),
             "[tunnel]\ninterface_prefix='Proton'",
+            "[tunnel]\nauto=true",
             "[proxy]\nprocess='C:\\xray.exe'\n[geo_sync]\ndatabase='C:\\a.mmdb'\nip_echo=['https://x.test']",
             "[proxy]\nurl='http://127.0.0.1:8080'\nprocess='C:\\xray.exe'\n[verification]\nurl='https://x.test'\nexpected_country='NL'\nexpected_asn=5\ninterval_secs=90",
         ] {
@@ -206,6 +210,18 @@ mod tests {
         assert!(proxy.policy.lock_mode);
         let back = Draft::new(&config).build(Some(&proxy)).unwrap();
         assert!(back.policy.guard_dns && back.policy.allow_loopback);
+    }
+
+    #[test]
+    fn the_tunnel_is_found_by_itself_until_one_is_chosen() {
+        let mut draft = Draft::default();
+        let auto = SecureRoute::Tunnel(TunnelSelector::Auto);
+        assert_eq!(draft.build(None).unwrap().route, auto);
+        draft.auto = false;
+        assert!(draft.build(None).is_err(), "no adapter chosen");
+        draft.interface = "wg0".into();
+        let chosen = SecureRoute::Tunnel(TunnelSelector::Name("wg0".into()));
+        assert_eq!(draft.build(None).unwrap().route, chosen);
     }
 
     #[test]

@@ -903,9 +903,17 @@ impl Supervisor {
             };
             for (pid, error) in failed {
                 if self.unfreezable.insert(pid) {
+                    let mut known = self.processes.iter().filter(|p| p.pid == pid);
+                    let image = known.find_map(|p| p.image.as_ref()?.file_name());
+                    let name = image.map_or("?".into(), |name| name.to_string_lossy());
                     log::error!(
                         "{}",
-                        tf!("could not freeze process {pid}: {error}", pid, error)
+                        tf!(
+                            "could not freeze {name}, process {pid}: {error}",
+                            name,
+                            pid,
+                            error
+                        )
                     );
                 }
             }

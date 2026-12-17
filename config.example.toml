@@ -2,8 +2,10 @@
 # Unknown keys are errors. Use 'single quotes' for Windows paths.
 
 [tunnel]
-# Set exactly one name. On Windows this is the adapter name shown by
-# `Get-NetAdapter`. Physical adapters are refused.
+# Set exactly one of these. `auto` recognizes the adapters of common clients by their
+# names. Otherwise give the name, on Windows the one shown by `Get-NetAdapter`.
+# Physical adapters are refused.
+# auto = true
 interface = "wg0"
 # interface_prefix = "wg"
 

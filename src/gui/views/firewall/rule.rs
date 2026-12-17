@@ -19,6 +19,9 @@ impl Dashboard {
             Some(SecureRoute::Tunnel(
                 TunnelSelector::Name(name) | TunnelSelector::Prefix(name),
             )) => Some(name.as_str()),
+            Some(SecureRoute::Tunnel(TunnelSelector::Auto)) => {
+                self.found_tunnel.as_ref().ok().and_then(Option::as_deref)
+            }
             _ => None,
         };
         Hints::new(&firewall.rules, interface, std::env::current_exe().ok())

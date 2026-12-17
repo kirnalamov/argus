@@ -177,6 +177,11 @@ impl Splash {
         let text = self.text(state, works);
         painter.text(pos2(middle, y(722.0)), anchor, text, font, SOFT);
 
+        let version = env!("CARGO_PKG_VERSION");
+        let text = tf!("Version {version}", version);
+        let font = FontId::proportional((13.0 * scale).max(12.0));
+        painter.text(pos2(middle, y(782.0)), anchor, text, font, theme::MUTED);
+
         let goal = if works { self.step.part() } else { 1.0 };
         let passed = ctx.input(|input| input.stable_dt).min(0.05);
         self.part += (goal - self.part) * (passed * 4.0).min(1.0);

@@ -80,12 +80,17 @@ impl Config {
         let table = section(document, name);
         match &self.route {
             SecureRoute::Tunnel(selector) => {
-                let (key, other, text) = match selector {
-                    TunnelSelector::Name(text) => ("interface", "interface_prefix", text),
-                    TunnelSelector::Prefix(text) => ("interface_prefix", "interface", text),
+                let (key, value) = match selector {
+                    TunnelSelector::Auto => ("auto", true.into()),
+                    TunnelSelector::Name(text) => ("interface", text.as_str().into()),
+                    TunnelSelector::Prefix(text) => ("interface_prefix", text.as_str().into()),
                 };
-                table.remove(other);
-                set(table, key, Some(text.as_str().into()));
+                for other in ["auto", "interface", "interface_prefix"] {
+                    if other != key {
+                        table.remove(other);
+                    }
+                }
+                set(table, key, Some(value));
             }
             SecureRoute::Proxy(proxy) => {
                 set(table, "url", proxy.url.map(|url| url.to_string().into()));
@@ -480,6 +485,10 @@ mod tests {
         config.save(&file).unwrap();
         let text = fs::read_to_string(&file).unwrap();
         assert_eq!(text, "[tunnel]\ninterface = \"wg0\"\n");
+        config.route = SecureRoute::Tunnel(TunnelSelector::Auto);
+        config.save(&file).unwrap();
+        let text = fs::read_to_string(&file).unwrap();
+        assert_eq!(text, "[tunnel]\nauto = true\n");
         config.policy.lock_mode = true;
         config.save(&file).unwrap();
         assert_eq!(Config::load(&file).unwrap(), config);

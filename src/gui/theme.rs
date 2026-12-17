@@ -24,8 +24,8 @@ pub const SOFT: Color32 = Color32::from_rgb(0xc9, 0xc5, 0xba);
 pub const MUTED: Color32 = Color32::from_rgb(0xaa, 0xa6, 0x9b);
 /// The bone color of the logo.
 pub const ACCENT: Color32 = TEXT;
-const SWITCH_ON: Color32 = Color32::from_rgb(0x1f, 0x9f, 0x6c);
-const SWITCH_OFF: Color32 = Color32::from_rgb(0x47, 0x4b, 0x49);
+pub const SWITCH_ON: Color32 = Color32::from_rgb(0x1f, 0x9f, 0x6c);
+pub const SWITCH_OFF: Color32 = Color32::from_rgb(0x47, 0x4b, 0x49);
 const INPUT: Color32 = Color32::from_rgb(0x10, 0x13, 0x12);
 pub const GREEN: Color32 = Color32::from_rgb(0x46, 0xcf, 0x95);
 pub const AMBER: Color32 = Color32::from_rgb(0xf0, 0xb6, 0x4e);

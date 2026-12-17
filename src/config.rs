@@ -99,6 +99,8 @@ pub struct ProxyConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(try_from = "RawTunnel")]
 pub enum TunnelSelector {
+    /// Any of the [`KNOWN_TUNNELS`]. The first one in that order wins.
+    Auto,
     /// The interface name must match exactly.
     Name(String),
     /// The interface name must start with this, for clients that number their
@@ -106,9 +108,47 @@ pub enum TunnelSelector {
     Prefix(String),
 }
 
+/// What the adapters of common clients are called. Either their name or the description
+/// of their driver starts like this. The most specific ones come first; an adapter that
+/// often runs next to the real tunnel comes last.
+pub const KNOWN_TUNNELS: [&str; 21] = [
+    "tun_incy",
+    "tun",
+    "happ_tun",
+    "Happ",
+    "xray_tun",
+    "singbox_tun",
+    "wintun",
+    "wg",
+    "WireGuard Tunnel",
+    "amnezia0",
+    "AmneziaVPN",
+    "amn0",
+    "Meta",
+    "Clash",
+    "Mihomo",
+    "OpenVPN TAP-Windows6",
+    "OpenVPN Data Channel Offload",
+    "ProtonVPN TUN",
+    "ProtonVPN",
+    "CloudflareWARP",
+    "Tailscale",
+];
+
+/// The place in [`KNOWN_TUNNELS`], by which the best one is chosen.
+pub fn known_tunnel(name: &str, description: &str) -> Option<usize> {
+    let texts = [name, description].map(fold_case);
+    KNOWN_TUNNELS.iter().position(|known| {
+        let known = fold_case(known);
+        texts.iter().any(|text| text.starts_with(&known))
+    })
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawTunnel {
+    #[serde(default)]
+    auto: bool,
     interface: Option<String>,
     interface_prefix: Option<String>,
 }
@@ -117,14 +157,17 @@ impl TryFrom<RawTunnel> for TunnelSelector {
     type Error = String;
 
     fn try_from(raw: RawTunnel) -> Result<Self, String> {
-        let selector = match (raw.interface, raw.interface_prefix) {
-            (Some(name), None) => Self::Name(name),
-            (None, Some(prefix)) => Self::Prefix(prefix),
+        let (selector, text) = match (raw.auto, raw.interface, raw.interface_prefix) {
+            (true, None, None) => return Ok(Self::Auto),
+            (false, Some(name), None) => (Self::Name(name.clone()), name),
+            (false, None, Some(prefix)) => (Self::Prefix(prefix.clone()), prefix),
             _ => {
-                return Err(t!("give only one of these: `interface` or `interface_prefix`").into());
+                return Err(t!(
+                    "give only one of these: `auto = true`, `interface` or `interface_prefix`"
+                )
+                .into());
             }
         };
-        let (Self::Name(text) | Self::Prefix(text)) = &selector;
         // An empty prefix would match every interface, including the physical one.
         if text.trim().is_empty() {
             return Err(t!("the name of the tunnel adapter is missing").into());
@@ -134,8 +177,10 @@ impl TryFrom<RawTunnel> for TunnelSelector {
 }
 
 impl TunnelSelector {
-    pub fn matches(&self, interface: &str) -> bool {
+    /// `description` is that of the driver, as far as it is known.
+    pub fn matches(&self, interface: &str, description: &str) -> bool {
         match self {
+            Self::Auto => known_tunnel(interface, description).is_some(),
             Self::Name(name) => fold_case(interface) == fold_case(name),
             Self::Prefix(prefix) => fold_case(interface).starts_with(&fold_case(prefix)),
         }
@@ -826,6 +871,8 @@ mod tests {
             "",
             "interface='a'\ninterface_prefix='b'",
             "interface_prefix=' '",
+            "auto=false",
+            "auto=true\ninterface='a'",
         ] {
             assert!(
                 Config::parse(&format!("[tunnel]\n{body}")).is_err(),
@@ -837,11 +884,30 @@ mod tests {
     #[test]
     fn selector_matching() {
         let name = TunnelSelector::Name("wg0".into());
-        assert!(name.matches("wg0") && !name.matches("wg01"));
+        assert!(name.matches("wg0", "") && !name.matches("wg01", ""));
         let prefix = TunnelSelector::Prefix("wg".into());
-        assert!(prefix.matches("wg7") && !prefix.matches("eth0"));
+        assert!(prefix.matches("wg7", "") && !prefix.matches("eth0", "wg"));
         if cfg!(windows) {
-            assert!(TunnelSelector::Name("TÜNNEL".into()).matches("tünnel"));
+            assert!(TunnelSelector::Name("TÜNNEL".into()).matches("tünnel", ""));
+        }
+    }
+
+    #[test]
+    fn tunnels_of_common_clients_are_known() {
+        let config = Config::parse("[tunnel]\nauto = true").unwrap();
+        let auto = SecureRoute::Tunnel(TunnelSelector::Auto);
+        assert_eq!(config.route, auto);
+        assert!(config.policy.guard_dns);
+        let rank = |name: &str| known_tunnel(name, "Some Adapter").unwrap_or(usize::MAX);
+        assert!(rank("tun_incy") < rank("tun0") && rank("wg0") < rank("Tailscale"));
+        if cfg!(windows) {
+            assert_eq!(rank("meta"), rank("Meta"));
+        }
+        assert!(rank("happ_tun") < rank("wintun") && rank("xray_tun") < rank("Clash"));
+        // The name says nothing, but the driver does.
+        assert!(known_tunnel("Office", "WireGuard Tunnel #2").is_some());
+        for other in ["Wi-Fi", "Ethernet 3", "Loopback Pseudo-Interface 1"] {
+            assert_eq!(known_tunnel(other, "VirtualBox Host-Only"), None, "{other}");
         }
     }
 

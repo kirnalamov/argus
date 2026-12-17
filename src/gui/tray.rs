@@ -1,4 +1,7 @@
 //! The tray icon and its menu.
+//!
+//! On Windows the menu is a window of its own, see `menu`. The plain one of the system
+//! remains for screen readers, which cannot read a drawn menu, and for other systems.
 
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver};
@@ -6,25 +9,56 @@ use std::sync::mpsc::{self, Receiver};
 use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
-use super::icon;
+use super::clock::Place;
+#[cfg(windows)]
+use super::menu::Shared;
+use super::{catalog, icon};
 use crate::lang::{self, Language};
 use crate::supervisor::{AgentState, Status};
 
+/// The switches say what is wanted rather than "the other way", so that a second click
+/// before the first took effect does not do the opposite.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TrayCommand {
     Open,
     Quit,
-    ToggleLock,
-    TogglePause,
+    Protect(bool),
+    CutOff(bool),
+    Clock(bool),
+    Notices(bool),
     Launch(String),
 }
 
-/// Everything the tray displays, to update it only when something changed.
+/// What the menu is about.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Content {
+    pub state: AgentState,
+    pub own: Option<Place>,
+    /// Whether the clock and the notices are on. `None` before there are settings.
+    pub on_screen: Option<(bool, bool)>,
+    /// Where the icons of the apps come from, in the same order.
+    pub icons: Vec<String>,
+}
+
+impl Content {
+    pub fn new(state: AgentState) -> Self {
+        Self {
+            state,
+            own: None,
+            on_screen: None,
+            icons: Vec::new(),
+        }
+    }
+}
+
+/// Everything the icon and the plain menu display, to update them only when something
+/// changed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Shown {
     status: Status,
     exit: Option<String>,
     lock_mode: bool,
+    on_screen: Option<(bool, bool)>,
     language: Language,
     apps: Vec<String>,
 }
@@ -33,39 +67,70 @@ pub struct Tray {
     icon: TrayIcon,
     shown: Shown,
     commands: Receiver<TrayCommand>,
+    #[cfg(windows)]
+    shared: Arc<Shared>,
+    #[cfg(windows)]
+    is_plain: bool,
 }
 
 impl Tray {
     /// `wake` is called for every command. Has to run on the main thread.
     pub fn new(
-        state: &AgentState,
+        content: Content,
         wake: impl Fn() + Clone + Send + Sync + 'static,
     ) -> Result<Self, String> {
         let (sender, commands) = mpsc::channel();
-        let menu_sender = sender.clone();
-        let menu_wake = wake.clone();
+        let send = move |command| {
+            let _ = sender.send(command);
+            wake();
+        };
+        let send_from_menu = send.clone();
         MenuEvent::set_event_handler(Some(Arc::new(move |event: MenuEvent| {
             if let Some(command) = command(&event.id().0) {
-                let _ = menu_sender.send(command);
-                menu_wake();
+                send_from_menu(command);
             }
         })));
+        let shown = Shown::new(&content);
+        #[cfg(windows)]
+        let shared = Arc::new(Shared::new(content));
+        #[cfg(windows)]
+        let shared_with_menu = shared.clone();
         TrayIconEvent::set_event_handler(Some(move |event| {
-            if let TrayIconEvent::Click {
-                button: MouseButton::Left,
+            let TrayIconEvent::Click {
+                button,
                 button_state: MouseButtonState::Up,
+                #[cfg(windows)]
+                position,
+                #[cfg(windows)]
+                rect,
                 ..
             } = event
-            {
-                let _ = sender.send(TrayCommand::Open);
-                wake();
+            else {
+                return;
+            };
+            match button {
+                MouseButton::Left => send(TrayCommand::Open),
+                #[cfg(windows)]
+                MouseButton::Right => {
+                    let left = rect.position.x as i32;
+                    let right = left + rect.size.width as i32;
+                    // Opened with the keyboard, the pointer is somewhere else.
+                    let pointer = (position.x as i32, position.y as i32);
+                    let anchor = if (left..=right).contains(&pointer.0) {
+                        pointer
+                    } else {
+                        (i32::midpoint(left, right), rect.position.y as i32)
+                    };
+                    super::menu::open(&shared_with_menu, anchor, send.clone());
+                }
+                _ => {}
             }
         }));
 
-        let shown = Shown::new(state);
         let icon = TrayIconBuilder::new()
             .with_menu(Box::new(shown.menu().map_err(|e| e.to_string())?))
             .with_menu_on_left_click(false)
+            .with_menu_on_right_click(cfg!(not(windows)))
             .with_tooltip(shown.tooltip())
             .with_icon(shown.icon())
             .build()
@@ -74,6 +139,10 @@ impl Tray {
             icon,
             shown,
             commands,
+            #[cfg(windows)]
+            shared,
+            #[cfg(windows)]
+            is_plain: false,
         })
     }
 
@@ -81,8 +150,25 @@ impl Tray {
         self.commands.try_recv().ok()
     }
 
-    pub fn update(&mut self, state: &AgentState) {
-        let new = Shown::new(state);
+    /// `source` is one of [`Content::icons`].
+    pub fn add_icon(&self, source: &str, icon: &catalog::Icon) {
+        #[cfg(windows)]
+        self.shared.add_icon(source, icon);
+        #[cfg(not(windows))]
+        let _ = (source, icon);
+    }
+
+    pub fn update(&mut self, content: Content) {
+        let new = Shown::new(&content);
+        #[cfg(windows)]
+        {
+            self.shared.set(content);
+            let is_plain = self.shared.needs_plain_menu();
+            if is_plain != self.is_plain {
+                self.is_plain = is_plain;
+                self.icon.set_show_menu_on_right_click(is_plain);
+            }
+        }
         if new == self.shown {
             return;
         }
@@ -102,11 +188,13 @@ impl Tray {
 }
 
 impl Shown {
-    fn new(state: &AgentState) -> Self {
+    fn new(content: &Content) -> Self {
+        let state = &content.state;
         Self {
             status: state.status.clone(),
             exit: state.exit.as_ref().map(ToString::to_string),
             lock_mode: state.lock_mode,
+            on_screen: content.on_screen,
             language: lang::current(),
             apps: state.apps.iter().map(|app| app.name.clone()).collect(),
         }
@@ -129,6 +217,9 @@ impl Shown {
 
     fn menu(&self) -> tray_icon::menu::Result<Menu> {
         let item = |id: &str, text: &str, enabled| MenuItem::with_id(id, text, enabled, None);
+        let switch = |id: &str, text: &str, enabled, on: bool| {
+            CheckMenuItem::with_id(format!("{id}:{}", !on), text, enabled, on, None)
+        };
         let menu = Menu::new();
         menu.append(&item("status", &self.status.to_string(), false))?;
         if let Some(exit) = &self.exit {
@@ -138,42 +229,70 @@ impl Shown {
 
         let running = self.status != Status::Stopped;
         let paused = self.status == Status::Paused;
+        let text = t!("Protection");
+        menu.append(&switch(PROTECT, text, true, running && !paused))?;
+        let text = t!("Cut off the apps");
+        menu.append(&switch(CUT_OFF, text, running, self.lock_mode))?;
+        if let Some((clock, notices)) = self.on_screen {
+            menu.append(&switch(CLOCK, t!("My clock on the screen"), true, clock))?;
+            let text = t!("Announce a change of region");
+            menu.append(&switch(NOTICES, text, true, notices))?;
+        }
+        menu.append(&PredefinedMenuItem::separator())?;
         for app in &self.apps {
             // `&` would mark a shortcut key.
             let text = tf!("Launch {}", app.replace('&', "&&"));
-            menu.append(&item(&format!("{LAUNCH}{app}"), &text, running && !paused))?;
+            menu.append(&item(&format!("{LAUNCH}:{app}"), &text, running && !paused))?;
         }
         if !self.apps.is_empty() {
             menu.append(&PredefinedMenuItem::separator())?;
         }
-        menu.append(&CheckMenuItem::with_id(
-            "lock",
-            t!("Cut off the apps"),
-            running,
-            self.lock_mode,
-            None,
-        ))?;
-        let pause = if paused {
-            t!("Resume protection")
-        } else {
-            t!("Pause protection")
-        };
-        menu.append(&item("pause", pause, running))?;
-        menu.append(&PredefinedMenuItem::separator())?;
         menu.append(&item("open", t!("Open Argus"), true))?;
         menu.append(&item("quit", t!("Quit"), true))?;
         Ok(menu)
     }
 }
 
-const LAUNCH: &str = "launch:";
+const PROTECT: &str = "protect";
+const CUT_OFF: &str = "cut-off";
+const CLOCK: &str = "clock";
+const NOTICES: &str = "notices";
+const LAUNCH: &str = "launch";
 
 fn command(id: &str) -> Option<TrayCommand> {
-    Some(match id {
-        "open" => TrayCommand::Open,
-        "quit" => TrayCommand::Quit,
-        "lock" => TrayCommand::ToggleLock,
-        "pause" => TrayCommand::TogglePause,
-        _ => TrayCommand::Launch(id.strip_prefix(LAUNCH)?.to_owned()),
-    })
+    let Some((kind, value)) = id.split_once(':') else {
+        return match id {
+            "open" => Some(TrayCommand::Open),
+            "quit" => Some(TrayCommand::Quit),
+            _ => None,
+        };
+    };
+    if kind == LAUNCH {
+        return Some(TrayCommand::Launch(value.to_owned()));
+    }
+    let on = value.parse().ok()?;
+    match kind {
+        PROTECT => Some(TrayCommand::Protect(on)),
+        CUT_OFF => Some(TrayCommand::CutOff(on)),
+        CLOCK => Some(TrayCommand::Clock(on)),
+        NOTICES => Some(TrayCommand::Notices(on)),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_item_of_the_plain_menu_is_understood() {
+        assert_eq!(command("protect:false"), Some(TrayCommand::Protect(false)));
+        assert_eq!(command("cut-off:true"), Some(TrayCommand::CutOff(true)));
+        assert_eq!(command("clock:true"), Some(TrayCommand::Clock(true)));
+        assert_eq!(command("notices:false"), Some(TrayCommand::Notices(false)));
+        assert_eq!(command("open"), Some(TrayCommand::Open));
+        let launch = TrayCommand::Launch("C: the app".into());
+        assert_eq!(command("launch:C: the app"), Some(launch));
+        assert_eq!(command("status"), None);
+    }
 }

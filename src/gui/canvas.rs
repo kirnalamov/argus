@@ -1,25 +1,32 @@
 //! Draws the small pictures that lie on the desktop. Windows blends such windows by
 //! their alpha channel, which its own text functions do not fill in.
 
-use std::ptr::null_mut;
+use std::ptr::{null, null_mut};
+use std::sync::Once;
 
+use eframe::egui::IconData;
 use windows_sys::Win32::Foundation::SIZE;
 use windows_sys::Win32::Graphics::Gdi::{
-    ANTIALIASED_QUALITY, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CLIP_DEFAULT_PRECIS,
-    CreateCompatibleDC, CreateDIBSection, CreateFontW, DEFAULT_CHARSET, DIB_RGB_COLORS, DeleteDC,
-    DeleteObject, FW_NORMAL, GdiFlush, GetTextExtentPoint32W, HBITMAP, HDC, HFONT,
-    OUT_DEFAULT_PRECIS, SelectObject, SetBkMode, SetTextColor, TRANSPARENT, TextOutW,
+    ANTIALIASED_QUALITY, AddFontMemResourceEx, BI_RGB, BITMAPINFO, BITMAPINFOHEADER,
+    CLIP_DEFAULT_PRECIS, CreateCompatibleDC, CreateDIBSection, CreateFontW, DEFAULT_CHARSET,
+    DIB_RGB_COLORS, DeleteDC, DeleteObject, FW_NORMAL, GdiFlush, GetTextExtentPoint32W,
+    GetTextMetricsW, HBITMAP, HDC, HFONT, OUT_DEFAULT_PRECIS, SelectObject, SetBkMode,
+    SetTextColor, TEXTMETRICW, TRANSPARENT, TextOutW,
 };
+
+use super::fonts;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Align {
     Left,
+    Center,
     Right,
 }
 
 /// Red, green, blue and alpha from 0 to 1. The colors are multiplied by alpha.
 type Pixel = [f32; 4];
 
+#[derive(Clone)]
 pub struct Canvas {
     pub width: usize,
     pub height: usize,
@@ -37,7 +44,10 @@ pub struct Picture {
 
 impl Picture {
     pub fn from_png(png: &[u8]) -> Self {
-        let image = eframe::icon_data::from_png_bytes(png).expect("a valid picture");
+        Self::from_image(&eframe::icon_data::from_png_bytes(png).expect("a valid picture"))
+    }
+
+    pub fn from_image(image: &IconData) -> Self {
         let pixels = image.rgba.as_chunks::<4>().0.iter().map(|pixel| {
             let [r, g, b, a] = pixel.map(|part| f32::from(part) / 255.0);
             [r * a, g * a, b * a, a]
@@ -48,18 +58,57 @@ impl Picture {
             pixels: pixels.collect(),
         }
     }
+
+    /// Square, with colors that are already multiplied by alpha.
+    pub fn from_premultiplied(size: usize, rgba: &[u8]) -> Self {
+        let pixels = rgba.as_chunks::<4>().0.iter();
+        Self {
+            width: size,
+            height: size,
+            pixels: pixels
+                .map(|pixel| pixel.map(|part| f32::from(part) / 255.0))
+                .collect(),
+        }
+    }
 }
+
+/// The same letters as in the dashboard.
+pub const LIGHT: &str = "Geologica Light";
+pub const REGULAR: &str = "Golos Text";
+pub const SEMIBOLD: &str = "Golos Text SemiBold";
+
+/// Windows moves the strokes of small letters to whole pixels, which the dashboard
+/// does not. So letters are drawn this many times bigger and scaled down.
+const FINER: usize = 4;
 
 pub struct Font(HFONT);
 
 impl Font {
     /// The height is that of the letter M's square, in pixels.
     pub fn new(name: &str, height: f32) -> Self {
+        static FONTS: Once = Once::new();
+        FONTS.call_once(|| {
+            for font in fonts::ON_DESKTOP {
+                let mut count = 0;
+                // SAFETY: Windows copies the font. Only this program sees it, until it ends.
+                let added = unsafe {
+                    AddFontMemResourceEx(
+                        font.as_ptr().cast(),
+                        font.len() as u32,
+                        null(),
+                        &raw mut count,
+                    )
+                };
+                if added.is_null() {
+                    log::warn!("{}", t!("a font for the desktop could not be loaded"));
+                }
+            }
+        });
         let name: Vec<u16> = name.encode_utf16().chain([0]).collect();
         // SAFETY: the name outlives the call. Windows replaces fonts it does not have.
         Self(unsafe {
             CreateFontW(
-                -(height.round() as i32),
+                -((height * FINER as f32).round() as i32),
                 0,
                 0,
                 0,
@@ -82,7 +131,52 @@ impl Font {
     /// How wide a text is, in pixels.
     pub fn width(&self, text: &str) -> f32 {
         let units: Vec<u16> = text.encode_utf16().collect();
-        rasterize(self, &units).map_or(0.0, |((width, _), _)| width as f32)
+        let Ok(length @ 1..) = i32::try_from(units.len()) else {
+            return 0.0;
+        };
+        let mut size = SIZE::default();
+        // SAFETY: the context is checked and freed here, and the text outlives the call.
+        unsafe {
+            let context = CreateCompatibleDC(null_mut());
+            if !context.is_null() {
+                let old_font = SelectObject(context, self.0);
+                GetTextExtentPoint32W(context, units.as_ptr(), length, &raw mut size);
+                SelectObject(context, old_font);
+                DeleteDC(context);
+            }
+        }
+        (size.cx.max(0) as usize).div_ceil(FINER) as f32
+    }
+
+    /// As much of the text as fits, with dots at the end if something is missing.
+    pub fn fit(&self, text: &str, width: f32) -> String {
+        if self.width(text) <= width {
+            return text.to_owned();
+        }
+        let mut kept: Vec<char> = text.chars().collect();
+        while kept.pop().is_some() {
+            let short = kept.iter().collect::<String>().trim_end().to_owned() + "…";
+            if self.width(&short) <= width {
+                return short;
+            }
+        }
+        String::new()
+    }
+
+    /// Breaks a text between its words. The last line is cut off if there are too many.
+    pub fn wrap(&self, text: &str, width: f32, most: usize) -> Vec<String> {
+        let mut lines: Vec<String> = Vec::new();
+        for word in text.split_whitespace() {
+            let is_last = lines.len() == most;
+            match lines.last_mut() {
+                Some(line) if is_last || self.width(&format!("{line} {word}")) <= width => {
+                    line.push(' ');
+                    line.push_str(word);
+                }
+                _ => lines.push(word.to_owned()),
+            }
+        }
+        lines.iter().map(|line| self.fit(line, width)).collect()
     }
 }
 
@@ -223,7 +317,7 @@ impl Canvas {
         });
     }
 
-    /// Returns where the text starts if it ends at `x`, and where it ends otherwise.
+    /// The letters stand on `y`. Returns where the text starts if it ends at `x`, and where it ends otherwise.
     pub fn text(
         &mut self,
         font: &Font,
@@ -233,20 +327,25 @@ impl Canvas {
         color: [f32; 3],
     ) -> f32 {
         let units: Vec<u16> = text.encode_utf16().collect();
-        let Some((size, coverage)) = rasterize(font, &units) else {
+        let Some(letters) = rasterize(font, &units) else {
             return x;
         };
         let left = match align {
             Align::Left => x,
-            Align::Right => x - size.0 as f32,
+            Align::Center => x - letters.width as f32 / 2.0,
+            Align::Right => x - letters.width as f32,
         };
-        let (left, top) = (left.round().max(0.0) as usize, y.round().max(0.0) as usize);
-        for (number, alpha) in coverage.iter().enumerate() {
-            let place = (left + number % size.0, top + number / size.0);
-            self.blend(place.0, place.1, color, f32::from(*alpha) / 255.0);
+        let left = left.round().max(0.0) as usize;
+        // Fonts have room above their letters, which may lie outside of the picture.
+        let top = y.round() as isize - letters.ascent as isize;
+        for (number, alpha) in letters.coverage.iter().enumerate() {
+            let row = top + (number / letters.width) as isize;
+            if let Ok(row) = usize::try_from(row) {
+                self.blend(left + number % letters.width, row, color, *alpha);
+            }
         }
         match align {
-            Align::Left => (left + size.0) as f32,
+            Align::Left | Align::Center => (left + letters.width) as f32,
             Align::Right => left as f32,
         }
     }
@@ -313,8 +412,15 @@ fn average(values: &[f32], width: usize, height: usize, reach: usize) -> Vec<f32
     down
 }
 
-/// Size of the text, and how much of each pixel it covers.
-fn rasterize(font: &Font, text: &[u16]) -> Option<((usize, usize), Vec<u8>)> {
+struct Letters {
+    width: usize,
+    /// From the top to the line that the letters stand on.
+    ascent: usize,
+    /// How much of each pixel they cover, from 0 to 1.
+    coverage: Vec<f32>,
+}
+
+fn rasterize(font: &Font, text: &[u16]) -> Option<Letters> {
     let length = i32::try_from(text.len())
         .ok()
         .filter(|length| *length > 0)?;
@@ -328,23 +434,40 @@ fn rasterize(font: &Font, text: &[u16]) -> Option<((usize, usize), Vec<u8>)> {
         let old_font = SelectObject(context, font.0);
         let mut size = SIZE::default();
         GetTextExtentPoint32W(context, text.as_ptr(), length, &raw mut size);
-        let (width, height) = (size.cx.max(1) as usize, size.cy.max(1) as usize);
-        let bitmap = new_bitmap(context, width, height);
+        let mut metrics = TEXTMETRICW::default();
+        GetTextMetricsW(context, &raw mut metrics);
+        // The line to stand on lies between two pixels of the result.
+        let ascent = (metrics.tmAscent.max(0) as usize).div_ceil(FINER);
+        let lower = (ascent * FINER) as i32 - metrics.tmAscent;
+        let width = (size.cx.max(1) as usize).div_ceil(FINER);
+        let height = ((size.cy.max(1) + lower) as usize).div_ceil(FINER);
+        let (columns, rows) = (width * FINER, height * FINER);
+        let bitmap = new_bitmap(context, columns, rows);
         let coverage = bitmap.map(|(bitmap, pixels)| {
             let old_bitmap = SelectObject(context, bitmap);
             SetTextColor(context, 0x00ff_ffff);
             SetBkMode(context, TRANSPARENT as i32);
-            TextOutW(context, 0, 0, text.as_ptr(), length);
+            TextOutW(context, 0, lower, text.as_ptr(), length);
             GdiFlush();
             // White on black, so every channel holds the coverage.
-            let coverage = (0..width * height).map(|n| *pixels.add(n * 4)).collect();
+            let mut coverage = vec![0.0; width * height];
+            for n in 0..columns * rows {
+                let (column, row) = (n % columns / FINER, n / columns / FINER);
+                coverage[row * width + column] += f32::from(*pixels.add(n * 4));
+            }
+            let most = 255.0 * (FINER * FINER) as f32;
+            coverage.iter_mut().for_each(|sum| *sum /= most);
             SelectObject(context, old_bitmap);
             DeleteObject(bitmap);
             coverage
         });
         SelectObject(context, old_font);
         DeleteDC(context);
-        coverage.map(|coverage| ((width, height), coverage))
+        coverage.map(|coverage| Letters {
+            width,
+            ascent,
+            coverage,
+        })
     }
 }
 
@@ -386,8 +509,8 @@ mod tests {
     #[test]
     fn text_fills_the_alpha_channel() {
         let mut canvas = Canvas::new(200.0, 60.0);
-        let font = Font::new("Segoe UI", 30.0);
-        let start = canvas.text(&font, "19:54", (190.0, 5.0), Align::Right, [1.0; 3]);
+        let font = Font::new(REGULAR, 30.0);
+        let start = canvas.text(&font, "19:54", (190.0, 40.0), Align::Right, [1.0; 3]);
         assert!(start > 80.0 && start < 150.0, "{start}");
         let strongest = canvas.pixels.iter().map(|p| p[3]).fold(0.0, f32::max);
         assert!(strongest > 0.9);
@@ -396,6 +519,17 @@ mod tests {
         let after: f32 = canvas.pixels.iter().map(|p| p[3]).sum();
         assert!(after > before * 1.2);
         assert_eq!(canvas.to_bgra().len(), 200 * 60 * 4);
+    }
+
+    /// Windows silently takes another font if it does not know the name.
+    #[test]
+    fn the_fonts_of_the_dashboard_are_used() {
+        let widths = [LIGHT, REGULAR, SEMIBOLD, "no such font"]
+            .map(|name| Font::new(name, 60.0).width("Wednesday, 16 December") as i32);
+        let mut different = widths.to_vec();
+        different.sort_unstable();
+        different.dedup();
+        assert_eq!(different.len(), 4, "{widths:?}");
     }
 
     #[test]

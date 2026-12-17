@@ -36,6 +36,8 @@ pub enum Told {
     Resized(i32),
     /// The clock is to stay where it is.
     Pinned,
+    /// Not the user: Windows or a newer version ends Argus.
+    Quit,
 }
 
 /// Left, top, right and bottom, in pixels.
@@ -239,7 +241,7 @@ fn behind(screen: &[u8], light: &[(f32, f32)]) -> Option<f32> {
 }
 
 #[cfg(windows)]
-mod windows {
+pub(super) mod windows {
     use std::cell::Cell;
     use std::ptr::{null, null_mut};
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -263,7 +265,7 @@ mod windows {
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
-    use super::super::canvas::{Align, Canvas, Font, Picture};
+    use super::super::canvas::{Align, Canvas, Font, LIGHT, Picture, REGULAR, SEMIBOLD};
     use super::*;
 
     const CLASS: &str = "ArgusDesktop";
@@ -559,7 +561,7 @@ mod windows {
         }
     }
 
-    fn pump() {
+    pub fn pump() {
         let mut message = MSG::default();
         // SAFETY: valid out pointer, and only messages of this thread.
         unsafe {
@@ -569,16 +571,16 @@ mod windows {
         }
     }
 
-    fn px(points: f32, scale: f32) -> i32 {
+    pub fn px(points: f32, scale: f32) -> i32 {
         (points * scale).round() as i32
     }
 
     #[derive(Debug, Clone, PartialEq)]
-    struct Screen {
+    pub struct Screen {
         name: String,
         /// Without the taskbar.
-        area: Area,
-        scale: f32,
+        pub area: Area,
+        pub scale: f32,
         is_main: bool,
     }
 
@@ -622,6 +624,16 @@ mod windows {
             )
         };
         list
+    }
+
+    /// The screen on which a point lies, or the closest one.
+    pub fn screen_at((x, y): (i32, i32)) -> Option<Screen> {
+        let far = |screen: &Screen| {
+            let (left, top, right, bottom) = screen.area;
+            let off = |at: i32, start: i32, end: i32| (start - at).max(at - end).max(0);
+            off(x, left, right) + off(y, top, bottom)
+        };
+        screens().into_iter().min_by_key(far)
     }
 
     /// The screen of this name, or the main one.
@@ -678,8 +690,8 @@ mod windows {
         read >= 0 && full.contains(&state)
     }
 
-    struct Surface {
-        window: HWND,
+    pub struct Surface {
+        pub window: HWND,
         canvas_size: Option<(i32, i32, i32, i32)>,
         /// What it shows itself, to tell that from what is behind.
         light: Vec<(f32, f32)>,
@@ -687,8 +699,6 @@ mod windows {
 
     impl Surface {
         fn new(layer: Layer) -> Self {
-            let class = wide(CLASS);
-            let title = wide("Argus");
             let mut style = WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
             if matches!(layer, Layer::Desktop | Layer::Top) {
                 style |= WS_EX_TRANSPARENT;
@@ -696,6 +706,13 @@ mod windows {
             if layer != Layer::Desktop {
                 style |= WS_EX_TOPMOST;
             }
+            Self::of_class(CLASS, style)
+        }
+
+        /// The class has to be registered. The window is null if Windows refuses it.
+        pub fn of_class(class: &str, style: WINDOW_EX_STYLE) -> Self {
+            let class = wide(class);
+            let title = wide("Argus");
             // SAFETY: both texts outlive the call, and the class is registered.
             let window = unsafe {
                 CreateWindowExW(
@@ -720,7 +737,7 @@ mod windows {
             }
         }
 
-        fn show(&mut self, canvas: &Canvas, (x, y): (i32, i32), opacity: u8) {
+        pub fn show(&mut self, canvas: &Canvas, (x, y): (i32, i32), opacity: u8) {
             let (width, height) = (canvas.width as i32, canvas.height as i32);
             let position = POINT { x, y };
             let origin = POINT { x: 0, y: 0 };
@@ -846,12 +863,7 @@ mod windows {
             }
             let size = (rect.right - rect.left, rect.bottom - rect.top);
             let center = (rect.left + size.0 / 2, rect.top + size.1 / 2);
-            let far = |screen: &Screen| {
-                let (left, top, right, bottom) = screen.area;
-                let off = |at: i32, start: i32, end: i32| (start - at).max(at - end).max(0);
-                off(center.0, left, right) + off(center.1, top, bottom)
-            };
-            let screen = screens().into_iter().min_by_key(far)?;
+            let screen = screen_at(center)?;
             let place = place_of((rect.left, rect.top), size, screen.area);
             self.canvas_size = Some((rect.left, rect.top, size.0, size.1));
             Some(Told::Moved {
@@ -860,7 +872,7 @@ mod windows {
             })
         }
 
-        fn is_under_pointer(&self) -> bool {
+        pub fn is_under_pointer(&self) -> bool {
             let Some((x, y, width, height)) = self.canvas_size else {
                 return false;
             };
@@ -946,18 +958,18 @@ mod windows {
         }
     }
 
-    fn wide(text: &str) -> Vec<u16> {
+    pub fn wide(text: &str) -> Vec<u16> {
         text.encode_utf16().chain([0]).collect()
     }
 
     /// The flags and the eye of the notice.
-    pub(super) struct Pictures {
+    pub struct Pictures {
         flags: Picture,
         eye: Picture,
     }
 
     impl Pictures {
-        pub(super) fn new() -> Self {
+        pub fn new() -> Self {
             let eye = include_bytes!("../../assets/argus/eye.png");
             Self {
                 flags: Picture::from_png(super::super::theme::FLAG_SHEET),
@@ -965,7 +977,13 @@ mod windows {
             }
         }
 
-        fn flag(&self, canvas: &mut Canvas, country: &str, place: [f32; 4], opacity: f32) -> bool {
+        pub fn flag(
+            &self,
+            canvas: &mut Canvas,
+            country: &str,
+            place: [f32; 4],
+            opacity: f32,
+        ) -> bool {
             let Some(part) = super::super::theme::flag_part(country) else {
                 return false;
             };
@@ -975,8 +993,8 @@ mod windows {
         }
     }
 
-    const WHITE: [f32; 3] = [1.0, 0.992, 0.965];
-    const SOFT: [f32; 3] = [0.886, 0.875, 0.835];
+    pub const WHITE: [f32; 3] = [1.0, 0.992, 0.965];
+    pub const SOFT: [f32; 3] = [0.886, 0.875, 0.835];
     const INK: [f32; 3] = [0.07, 0.085, 0.08];
     const SOFT_INK: [f32; 3] = [0.2, 0.22, 0.21];
     const GREEN: [f32; 3] = [47.0 / 255.0, 201.0 / 255.0, 138.0 / 255.0];
@@ -1009,12 +1027,13 @@ mod windows {
         } else {
             own.city.clone()
         };
-        let big = Font::new("Segoe UI Light", 56.0 * scale);
-        let middle = Font::new("Segoe UI", 16.0 * scale);
-        let small = Font::new("Segoe UI", 13.5 * scale);
-        let tiny = Font::new("Segoe UI", 11.5 * scale);
+        // The picture of it in the settings has the same proportions.
+        let big = Font::new(LIGHT, 56.0 * scale);
+        let middle = Font::new(REGULAR, 16.8 * scale);
+        let small = Font::new(REGULAR, 14.6 * scale);
+        let tiny = Font::new(REGULAR, 11.5 * scale);
         let hint = t!("Drag with the mouse. Double-click to pin");
-        let before_city = if own.country.is_some() { 27.0 } else { 0.0 } * scale;
+        let before_city = if own.country.is_some() { 30.0 } else { 0.0 } * scale;
         let content = [
             big.width(&time),
             middle.width(&date),
@@ -1043,12 +1062,12 @@ mod windows {
         } else {
             (WHITE, SOFT)
         };
-        canvas.text(&big, &time, (x, 8.0 * scale), align, bright);
-        canvas.text(&middle, &date, (x, 79.0 * scale), align, bright);
+        canvas.text(&big, &time, (x, 60.0 * scale), align, bright);
+        canvas.text(&middle, &date, (x, 92.0 * scale), align, bright);
         let city = if style.is_left { x + before_city } else { x };
-        let edge = canvas.text(&small, &place, (city, 106.0 * scale), align, soft);
+        let edge = canvas.text(&small, &place, (city, 114.0 * scale), align, soft);
         if style.is_moving {
-            canvas.text(&tiny, hint, (x, 128.0 * scale), align, SOFT);
+            canvas.text(&tiny, hint, (x, 138.0 * scale), align, SOFT);
         } else {
             // For the darker and brighter spots of a picture. Wide and weak, so that it
             // does not look like an outline.
@@ -1058,7 +1077,7 @@ mod windows {
         }
         if let Some(country) = &own.country {
             let left = if style.is_left { x } else { edge - before_city };
-            let flag = [left, 109.0 * scale, 19.0 * scale, 13.7 * scale];
+            let flag = [left, 101.5 * scale, 20.0 * scale, 14.5 * scale];
             pictures.flag(&mut canvas, country, flag, 0.95);
             if style.is_dark {
                 // White stripes would end nowhere.
@@ -1070,7 +1089,7 @@ mod windows {
 
     const NOTICE: (f32, f32) = (420.0, 88.0);
     /// Room for the shadow around it.
-    const AROUND: f32 = 26.0;
+    pub const AROUND: f32 = 26.0;
 
     fn close_center(scale: f32) -> (i32, i32) {
         (
@@ -1101,15 +1120,15 @@ mod windows {
         ];
         canvas.picture(&pictures.eye, whole, eye, 14.0 * scale, 1.0);
         let start = Align::Left;
-        let title = Font::new("Segoe UI Semibold", 15.5 * scale);
-        canvas.text(&title, &notice.title, at(88.0, 20.0), start, WHITE);
-        let text = Font::new("Segoe UI", 13.5 * scale);
+        let title = Font::new(SEMIBOLD, 15.5 * scale);
+        canvas.text(&title, &notice.title, at(88.0, 37.0), start, WHITE);
+        let text = Font::new(REGULAR, 13.5 * scale);
         let (x, y) = at(88.0, 49.5);
         let flag = [x, y, 20.0 * scale, 14.4 * scale];
         let known = pictures.flag(&mut canvas, &notice.country, flag, 1.0);
         let left = if known { 117.0 } else { 88.0 };
         let gray = [0.788, 0.773, 0.729];
-        canvas.text(&text, &notice.text, at(left, 46.5), start, gray);
+        canvas.text(&text, &notice.text, at(left, 61.5), start, gray);
         let (x, y) = close_center(scale);
         let arm = 5.0 * scale;
         for direction in [-1.0, 1.0] {

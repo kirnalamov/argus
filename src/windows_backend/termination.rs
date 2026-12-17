@@ -17,7 +17,7 @@ use windows_sys::core::{PCWSTR, w};
 use super::last_error;
 use crate::backend::{BackendError, Result};
 
-const CLASS: PCWSTR = w!("argus.termination");
+pub const CLASS: PCWSTR = w!("argus.termination");
 
 static CLEANUP: OnceLock<Box<dyn Fn() + Send + Sync>> = OnceLock::new();
 

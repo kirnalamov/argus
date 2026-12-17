@@ -11,6 +11,7 @@ mod usage;
 pub use apps::NewIp;
 pub use firewall::{Filter, FirewallUi};
 pub use overview::OverviewUi;
+pub(super) use overview::power_button;
 pub use settings::DesktopUi;
 pub use usage::UsageUi;
 
@@ -25,6 +26,7 @@ use super::controller::Problem;
 use super::head::{self, Look};
 use super::splash::Splash;
 use super::theme::{self, ACCENT, AMBER, GREEN, LINE, MUTED, RED, TEXT};
+use super::tips::Answer;
 use super::{Action, Dashboard, Tab};
 use crate::activity;
 use crate::config::{Config, ExitRule, ProtectedApp};
@@ -71,7 +73,7 @@ fn tunnel_looks_physical(state: &AgentState) -> bool {
 }
 
 /// The state of an app in a few words.
-fn describe(state: &AgentState, app: Option<&AppState>) -> (&'static str, Color32) {
+pub(super) fn describe(state: &AgentState, app: Option<&AppState>) -> (&'static str, Color32) {
     let Some(app) = app else {
         return (t!("Not protected"), MUTED);
     };
@@ -138,6 +140,11 @@ fn rail_entry(painter: &egui::Painter, rect: Rect, symbol: Symbol, name: &str, c
     }
     let middle = egui::pos2(rect.center().x, top + 26.0);
     painter.galley(middle, text, color);
+}
+
+/// The symbol for no network, as at the bottom of the navigation.
+pub(super) fn cut_off_symbol(painter: &egui::Painter, rect: Rect, name: &str, color: Color32) {
+    rail_entry(painter, rect, NO_NETWORK, name, color);
 }
 
 /// A globe that is struck through.
@@ -279,8 +286,25 @@ impl Dashboard {
                     head::ASLEEP
                 };
                 self.head.turn(&ctx, look);
+                self.show_tips(&ctx);
             }
         }
+    }
+
+    fn show_tips(&mut self, ctx: &egui::Context) {
+        let Some(answer) = self.tips.show(ctx, &mut self.pictures) else {
+            return;
+        };
+        match answer {
+            Answer::Go(tab) => {
+                self.tab = tab;
+                self.adding = false;
+            }
+            // To what has to be done first.
+            Answer::Closed if self.controller.config().is_none() => self.tab = Tab::Settings,
+            Answer::Closed => {}
+        }
+        ctx.request_repaint();
     }
 
     fn page(&mut self, ui: &mut Ui, state: &AgentState, actions: &mut Vec<Action>) {
@@ -551,7 +575,7 @@ impl Dashboard {
 
     /// The key of the app's icon, which is requested if it is new. Programs from the
     /// catalog can have a better one than their file.
-    fn icon_of(&mut self, app: &ProtectedApp) -> String {
+    pub(super) fn icon_of(&mut self, app: &ProtectedApp) -> String {
         let catalog = self.loader.catalog.as_ref().and_then(|c| c.as_ref().ok());
         let known = catalog.and_then(|programs| {
             programs.iter().find(|p| match &app.package {

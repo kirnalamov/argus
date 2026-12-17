@@ -11,13 +11,15 @@ use eframe::egui::{self, ComboBox, Grid, RichText, TextEdit, Ui, vec2};
 
 use self::desktop::PICTURE;
 use super::{Action, Dashboard, countries, pick_program};
-use crate::config::{Config, HomeRegion, OnAgentExit, SecureRoute};
+use crate::backend::SecurePath;
+use crate::config::{Config, HomeRegion, OnAgentExit, SecureRoute, TunnelSelector};
 use crate::geo_sync::{self, country_name};
 use crate::gui::autostart::Autostart;
 use crate::gui::clock;
 use crate::gui::controller::default_file;
 use crate::gui::draft::{Draft, Mode};
-use crate::gui::theme::{self, AMBER, MUTED};
+use crate::gui::theme::{self, AMBER, GREEN, MUTED};
+use crate::gui::tips;
 use crate::lang::{self, Language};
 use crate::supervisor::AgentState;
 
@@ -37,6 +39,7 @@ impl Dashboard {
             if let Ok(adapters) = self.controller.backend().tunnel_candidates() {
                 self.adapters = adapters;
             }
+            self.find_tunnel();
         }
         ui.label(theme::title(t!("Settings")));
         ui.label(theme::muted(t!(
@@ -66,14 +69,33 @@ impl Dashboard {
         });
     }
 
+    /// What the automatic choice comes to at the moment.
+    pub(in crate::gui) fn find_tunnel(&mut self) {
+        let auto = SecureRoute::Tunnel(TunnelSelector::Auto);
+        let found = self.controller.backend().find_path(&auto);
+        self.found_tunnel = match found {
+            Ok(Some(SecurePath::Tunnel(tunnel))) => Ok(Some(tunnel.name)),
+            Ok(_) => Ok(None),
+            Err(error) => Err(error.to_string()),
+        };
+    }
+
     fn all_settings(&mut self, ui: &mut Ui, actions: &mut Vec<Action>) {
-        theme::card(ui, |ui| self.language_settings(ui, actions));
+        theme::card(ui, |ui| {
+            self.language_settings(ui, actions);
+            theme::separator(ui);
+            if tips::row(ui) {
+                self.tips.open();
+            }
+        });
         let editable = self.controller.is_administrator();
         ui.add_enabled_ui(editable, |ui| {
             if let Some(config) = self.controller.config().cloned() {
                 theme::card(ui, |ui| self.home_settings(ui, &config, actions));
             }
-            theme::card(ui, |ui| route_settings(ui, &mut self.draft, &self.adapters));
+            theme::card(ui, |ui| {
+                route_settings(ui, &mut self.draft, &self.adapters, &self.found_tunnel);
+            });
             theme::card(ui, |ui| exit_settings(ui, &mut self.draft));
             self.draft_buttons(ui, actions);
             if cfg!(windows) && self.controller.config().is_some() {
@@ -157,7 +179,7 @@ impl Dashboard {
             }
             _ if was_on => {
                 ui.label(theme::muted(
-                    t!("A copy in the folder Program Files\\Argus is started: no other program can replace it there. After an update of Argus, press “Replace with this one” here."),
+                    t!("A copy in the folder Program Files\\Argus is started: no other program can replace it there."),
                 ));
             }
             _ => {}
@@ -321,7 +343,29 @@ fn usual_zone(country: &str) -> Option<&'static str> {
     usual.or(zones.first()).copied()
 }
 
-fn route_settings(ui: &mut Ui, draft: &mut Draft, adapters: &[String]) {
+/// Which tunnel the automatic choice has found.
+fn found_line(ui: &mut Ui, found: &Result<Option<String>, String>) {
+    let (color, text) = match found {
+        Ok(Some(name)) => (GREEN, tf!("Found: {name}", name)),
+        Ok(None) => (
+            AMBER,
+            t!("No known tunnel is connected. Connect it, or switch this off and choose the adapter.")
+                .to_owned(),
+        ),
+        Err(error) => (AMBER, super::sentence(error)),
+    };
+    ui.horizontal_wrapped(|ui| {
+        theme::dot(ui, color);
+        ui.label(RichText::new(text).color(color));
+    });
+}
+
+fn route_settings(
+    ui: &mut Ui,
+    draft: &mut Draft,
+    adapters: &[String],
+    found: &Result<Option<String>, String>,
+) {
     ui.label(theme::heading(t!("Connection"), 16.0));
     let options = [
         (Mode::Tunnel, t!("Tunnel")),
@@ -331,6 +375,16 @@ fn route_settings(ui: &mut Ui, draft: &mut Draft, adapters: &[String]) {
     ui.add_space(2.0);
     match draft.mode {
         Mode::Tunnel => {
+            theme::switch_row(
+                ui,
+                t!("Find the tunnel automatically"),
+                t!("Argus knows the adapters of common programs by their names"),
+                &mut draft.auto,
+            );
+            if draft.auto {
+                found_line(ui, found);
+                return;
+            }
             ui.horizontal(|ui| {
                 ui.label(t!("Tunnel adapter"));
                 ui.add(TextEdit::singleline(&mut draft.interface).desired_width(220.0));

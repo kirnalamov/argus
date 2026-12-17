@@ -276,6 +276,16 @@ pub fn read() -> Result<Firewall, String> {
     Err(t!("reading the rules is only available on Windows so far").into())
 }
 
+/// Deletes every rule that was made here. Needs a thread on which COM is initialized.
+#[cfg(windows)]
+pub fn delete_own_rules() -> Result<(), String> {
+    let is_own = |rule: &Rule| rule.grouping == ARGUS_GROUP && access(rule) == Access::Full;
+    let rules = read()?.rules.into_iter().filter(is_own);
+    let ops: Vec<_> = rules.map(Op::Delete).collect();
+    let mut live = com::ComRules::open()?;
+    perform(&mut live, &ops).map_err(|error| error.to_string())
+}
+
 /// The firewall of this computer.
 pub fn real_store() -> Box<dyn Store> {
     #[cfg(windows)]

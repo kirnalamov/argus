@@ -746,7 +746,12 @@ fn headline(status: &Status) -> &'static str {
     }
 }
 
-fn power_button(painter: &Painter, center: egui::Pos2, tone: Color32, hovered: bool) {
+pub(in crate::gui) fn power_button(
+    painter: &Painter,
+    center: egui::Pos2,
+    tone: Color32,
+    hovered: bool,
+) {
     let light = tone.gamma_multiply(if hovered { 0.5 } else { 0.34 });
     theme::glow(painter, center, vec2(96.0, 96.0), light);
     painter.circle_filled(center, 55.0, TEXT.gamma_multiply(0.035));

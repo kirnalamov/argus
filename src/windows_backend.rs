@@ -10,16 +10,24 @@ mod listener;
 mod network;
 mod package;
 mod process;
+mod setup;
 mod termination;
 mod usage;
 mod wfp;
 
-pub use autostart::{Autostart, HIDDEN, autostart, disable_autostart, enable_autostart};
+pub use autostart::{Autostart, HIDDEN, autostart, com, disable_autostart, enable_autostart};
 pub use clock::clock_in;
-pub use elevation::{check_protected, create_protected_directory, restart_elevated};
+pub use elevation::{
+    check_protected, create_protected_directory, is_refusal, restart_elevated, run_elevated,
+};
 pub use instance::{Calls, Instance, claim_instance};
 pub use network::{address_of, addresses_of, is_physical, traffic_of};
 pub use package::{installed_package, package_executable};
+pub use process::is_elevated;
+pub use setup::{
+    Installed, UNINSTALL, Version, close_running, installed, open_installed, own_version, remove,
+    remove_own_program, set_up,
+};
 pub use termination::on_termination;
 pub use usage::UsageMeter;
 
@@ -43,7 +51,7 @@ use crate::backend::{
     PackageLaunch, ProcessId, Result, RunningProcess, SecurePath, SecurityBackend, Subscription,
     SuspendedProcess, TunnelInterface,
 };
-use crate::config::{HomeRegion, ProxyConfig, SecureRoute, TunnelSelector};
+use crate::config::{HomeRegion, ProxyConfig, SecureRoute, TunnelSelector, known_tunnel};
 use crate::geo_sync::{ExitLocation, proxy};
 
 pub struct WindowsBackend {
@@ -266,6 +274,8 @@ fn find_proxy(config: &ProxyConfig) -> Result<Option<LocalProxy>> {
 
 struct Interface {
     name: String,
+    /// What the driver calls itself.
+    description: String,
     luid: u64,
     up: bool,
     /// Backed by hardware, or loopback. Traffic there is not tunnelled.
@@ -276,10 +286,18 @@ fn select_tunnel(
     selector: &TunnelSelector,
     interfaces: &[Interface],
 ) -> Result<Option<TunnelInterface>> {
-    let matching: Vec<_> = interfaces
+    let mut matching: Vec<_> = interfaces
         .iter()
-        .filter(|i| selector.matches(&i.name))
+        .filter(|i| selector.matches(&i.name, &i.description))
         .collect();
+    if *selector == TunnelSelector::Auto {
+        // Nobody chose these, so others than tunnels are no mistake, and only the best
+        // of the active ones counts.
+        matching.retain(|i| i.up && !i.unsafe_as_tunnel);
+        let rank = |i: &Interface| known_tunnel(&i.name, &i.description);
+        let best = matching.iter().filter_map(|i| rank(i)).min();
+        matching.retain(|i| rank(i) == best);
+    }
     // Checked even for interfaces that are down: a setting that could ever
     // select Wi-Fi as "the tunnel" is wrong now, not only once Wi-Fi connects.
     if let Some(physical) = matching.iter().find(|i| i.unsafe_as_tunnel) {
@@ -332,6 +350,7 @@ fn interface_from_row(row: &MIB_IF_ROW2) -> Option<Interface> {
     }
     Some(Interface {
         name: from_wide(&row.Alias),
+        description: from_wide(&row.Description),
         // SAFETY: every bit pattern of the LUID union is a valid u64.
         luid: unsafe { row.InterfaceLuid.Value },
         up: row.OperStatus == IfOperStatusUp,
@@ -394,6 +413,7 @@ mod tests {
     fn interface(name: &str, up: bool, unsafe_as_tunnel: bool) -> Interface {
         Interface {
             name: name.into(),
+            description: String::new(),
             luid: name.len() as u64,
             up,
             unsafe_as_tunnel,
@@ -412,6 +432,35 @@ mod tests {
         assert_eq!(tunnel.name, "wg0");
         let down = TunnelSelector::Name("wg1".into());
         assert!(select_tunnel(&down, &rows).unwrap().is_none());
+    }
+
+    #[test]
+    fn finds_the_best_known_tunnel_by_itself() {
+        let select = |rows: &[Interface]| {
+            let found = select_tunnel(&TunnelSelector::Auto, rows);
+            found.map(|tunnel| tunnel.map(|tunnel| tunnel.name))
+        };
+        let mut rows = vec![
+            interface("Ethernet", true, true),
+            // Cannot be told from a tunnel by its name, but it is hardware.
+            interface("wg-card", true, true),
+            interface("Tailscale", true, false),
+            interface("Virtual switch", true, false),
+        ];
+        assert_eq!(select(&rows).unwrap().as_deref(), Some("Tailscale"));
+        rows.push(interface("tun_incy", false, false));
+        assert_eq!(select(&rows).unwrap().as_deref(), Some("Tailscale"));
+        rows.last_mut().unwrap().up = true;
+        assert_eq!(select(&rows).unwrap().as_deref(), Some("tun_incy"));
+        // Equally good ones are not guessed between.
+        rows.truncate(4);
+        rows.extend([interface("wg0", true, false), interface("wg1", true, false)]);
+        assert!(matches!(
+            select(&rows),
+            Err(BackendError::AmbiguousTunnel(_))
+        ));
+        rows.truncate(2);
+        assert_eq!(select(&rows).unwrap(), None);
     }
 
     #[test]

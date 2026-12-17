@@ -14,9 +14,14 @@ mod fonts;
 mod head;
 mod icon;
 mod loader;
+#[cfg(windows)]
+mod menu;
 mod related;
+#[cfg(windows)]
+mod setup;
 mod splash;
 mod theme;
+mod tips;
 mod traffic;
 mod tray;
 mod views;
@@ -34,10 +39,10 @@ use eframe::egui::{self, ViewportCommand};
 use autostart::AutostartUi;
 
 use crate::backend::SecurityBackend;
-use crate::config::{Config, FirewallApp};
+use crate::config::{Config, DesktopConfig, FirewallApp};
 use crate::geo_sync::ExitLocation;
 use crate::lang::{self, Language};
-use crate::supervisor::{AgentState, Status};
+use crate::supervisor::{AgentState, AppState, Status};
 use clock::Place;
 use controller::Controller;
 use desktop::{Desktop, Told, Wishes};
@@ -47,8 +52,9 @@ use head::Head;
 use loader::Loader;
 use splash::Splash;
 use theme::Pictures;
+use tips::Tips;
 use traffic::Traffic;
-use tray::{Tray, TrayCommand};
+use tray::{Content, Tray, TrayCommand};
 
 /// What the command line asks for.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -57,12 +63,21 @@ pub struct Start {
     pub file: Option<PathBuf>,
     /// Only the tray icon at first, as when Windows starts.
     pub hidden: bool,
+    /// Does not offer to install Argus.
+    pub portable: bool,
+    /// Installs or removes Argus instead.
+    #[cfg(windows)]
+    setup: Option<setup::Wanted>,
 }
 
 impl Start {
     pub fn from_args(args: impl IntoIterator<Item = std::ffi::OsString>) -> Self {
         let mut start = Self::default();
         for arg in args {
+            #[cfg(windows)]
+            if setup::Wanted::read(&mut start.setup, &mut start.portable, &arg) {
+                continue;
+            }
             if arg == "--hidden" {
                 start.hidden = true;
             } else {
@@ -87,6 +102,10 @@ struct Mode {
 pub fn main(start: Start) -> ExitCode {
     lang::choose(Language::of_system());
     crate::activity::init(false);
+    #[cfg(windows)]
+    if let Some(wanted) = setup::wanted(&start) {
+        return setup::main(wanted).unwrap_or_else(|error| fail(&error));
+    }
     let mut mode = Mode {
         hidden: start.hidden,
         ..Mode::default()
@@ -107,15 +126,18 @@ pub fn main(start: Start) -> ExitCode {
         });
     match result {
         Ok(()) => ExitCode::SUCCESS,
-        Err(error) => {
-            rfd::MessageDialog::new()
-                .set_level(rfd::MessageLevel::Error)
-                .set_title("Argus")
-                .set_description(error)
-                .show();
-            ExitCode::FAILURE
-        }
+        Err(error) => fail(&error),
     }
+}
+
+/// There is no window yet, or no longer.
+fn fail(error: &str) -> ExitCode {
+    rfd::MessageDialog::new()
+        .set_level(rfd::MessageLevel::Error)
+        .set_title("Argus")
+        .set_description(error)
+        .show();
+    ExitCode::FAILURE
 }
 
 /// For working on the looks: the firewall page reads the real rules, but whatever it
@@ -182,6 +204,8 @@ struct Dashboard {
     head: Head,
     /// What is shown while the program starts.
     splash: Option<Splash>,
+    /// The cards that tell what Argus can do.
+    tips: Tips,
     traffic: Traffic,
     /// `None` if it could not be started, or in tests.
     desktop: Option<Desktop>,
@@ -200,6 +224,8 @@ struct Dashboard {
     /// The last error, until the user dismisses it.
     error: Option<String>,
     adapters: Vec<String>,
+    /// The tunnel that Argus would choose by itself, or why it cannot.
+    found_tunnel: Result<Option<String>, String>,
     adapters_read: Option<Instant>,
     updates_followed: Option<Instant>,
     autostart: AutostartUi,
@@ -253,7 +279,17 @@ impl Dashboard {
             move || ctx.request_repaint()
         };
         let controller = Controller::new(backend, file, Arc::new(wake.clone()));
-        if let Err(error) = crate::on_termination(controller.stopper()) {
+        let (tell, told) = mpsc::channel();
+        let terminate = {
+            let (stop, tell, wake) = (controller.stopper(), tell.clone(), wake.clone());
+            move || {
+                stop();
+                // An update ends only Argus, not Windows.
+                let _ = tell.send(Told::Quit);
+                wake();
+            }
+        };
+        if let Err(error) = crate::on_termination(terminate) {
             log::error!(
                 "{}",
                 tf!(
@@ -266,7 +302,7 @@ impl Dashboard {
         let mut tries = if mode.hidden { 30 } else { 1 };
         let tray = loop {
             tries -= 1;
-            match Tray::new(&controller.state(), wake.clone()) {
+            match Tray::new(Content::new(controller.state()), wake.clone()) {
                 Ok(tray) => break Some(tray),
                 Err(_) if tries > 0 => std::thread::sleep(Duration::from_secs(1)),
                 Err(error) => {
@@ -294,8 +330,16 @@ impl Dashboard {
         dashboard.hides = stays_hidden;
         dashboard.splash = (!mode.hidden).then(Splash::new);
         let controller = &dashboard.controller;
+        // Without the rights, most of what the cards are about cannot be used yet.
+        if controller.is_administrator() {
+            let file = if mode.preview {
+                Some(controller.file().with_file_name(tips::FILE))
+            } else {
+                tips::usual_file(controller.file())
+            };
+            dashboard.tips = Tips::new(file);
+        }
         dashboard.traffic = Traffic::start(controller.file(), controller.watcher());
-        let (tell, told) = mpsc::channel();
         #[cfg(windows)]
         if let Some(calls) = mode.calls {
             let (tell, wake) = (tell.clone(), wake.clone());
@@ -330,6 +374,7 @@ impl Dashboard {
             tray,
             head: Head::default(),
             splash: None,
+            tips: Tips::default(),
             traffic: Traffic::default(),
             desktop: None,
             told: None,
@@ -342,6 +387,7 @@ impl Dashboard {
             usage_ui: views::UsageUi::default(),
             error: None,
             adapters: Vec::new(),
+            found_tunnel: Ok(None),
             adapters_read: None,
             updates_followed: None,
             autostart: AutostartUi::default(),
@@ -432,6 +478,8 @@ impl Dashboard {
         for told in told {
             if told == Told::Open {
                 self.obey(ctx, TrayCommand::Open, state);
+            } else if told == Told::Quit {
+                self.quit(ctx);
             } else if let Some(desktop) = self.hear(told)
                 && let Some(config) = self.controller.config().cloned()
             {
@@ -538,12 +586,61 @@ impl Dashboard {
                 ctx.send_viewport_cmd(ViewportCommand::Focus);
             }
             TrayCommand::Quit => self.quit(ctx),
-            TrayCommand::ToggleLock => self.perform(ctx, Action::SetLockMode(!state.lock_mode)),
-            TrayCommand::TogglePause if state.status == Status::Paused => {
-                self.perform(ctx, Action::Resume);
+            TrayCommand::Protect(true) if state.status == Status::Stopped => {
+                self.perform(ctx, Action::Start);
+                if self.controller.problem().is_some() {
+                    // The window says what is missing.
+                    self.obey(ctx, TrayCommand::Open, state);
+                }
             }
-            TrayCommand::TogglePause => self.perform(ctx, Action::Pause),
+            TrayCommand::Protect(true) => self.perform(ctx, Action::Resume),
+            TrayCommand::Protect(false) => self.perform(ctx, Action::Pause),
+            TrayCommand::CutOff(on) => {
+                self.perform(ctx, Action::SetLockMode(on));
+                self.show_error(ctx, state);
+            }
+            TrayCommand::Clock(on) => self.set_on_screen(ctx, state, |shows| shows.clock = on),
+            TrayCommand::Notices(on) => self.set_on_screen(ctx, state, |shows| shows.notify = on),
             TrayCommand::Launch(app) => self.perform(ctx, Action::Launch(app)),
+        }
+    }
+
+    /// Saves what the clock and the notices do, as chosen in the tray.
+    fn set_on_screen(
+        &mut self,
+        ctx: &egui::Context,
+        state: &AgentState,
+        change: impl Fn(&mut DesktopConfig),
+    ) {
+        self.desktop_ui.change(&change);
+        if let Some(mut config) = self.controller.config().cloned() {
+            change(&mut config.desktop);
+            self.commit(config);
+            self.show_error(ctx, state);
+        }
+    }
+
+    /// Nobody would see in the tray that something could not be saved.
+    fn show_error(&mut self, ctx: &egui::Context, state: &AgentState) {
+        if self.error.is_some() {
+            self.obey(ctx, TrayCommand::Open, state);
+        }
+    }
+
+    /// What the menu of the tray shows.
+    fn tray_content(&mut self, state: &AgentState) -> Content {
+        let config = self.controller.config();
+        let on_screen = config.map(|c| (c.desktop.clock, c.desktop.notify));
+        let apps = config.map(|c| c.apps.clone()).unwrap_or_default();
+        let icon_of = |live: &AppState| {
+            let app = apps.iter().find(|app| app.name == live.name);
+            app.map_or(String::new(), |app| self.icon_of(app))
+        };
+        Content {
+            icons: state.apps.iter().map(icon_of).collect(),
+            own: self.own.clone(),
+            on_screen,
+            state: state.clone(),
         }
     }
 }
@@ -561,10 +658,16 @@ impl eframe::App for Dashboard {
         let state = self.controller.state();
         self.listen_to_desktop(ctx, &state);
         self.keep_track(&state);
-        if let Some(tray) = &mut self.tray {
-            tray.update(&state);
+        if self.tray.is_some() {
+            let content = self.tray_content(&state);
+            if let Some(tray) = &mut self.tray {
+                tray.update(content);
+            }
         }
         for (source, icon) in self.loader.receive() {
+            if let Some(tray) = &self.tray {
+                tray.add_icon(&source, &icon);
+            }
             self.pictures.add_icon(ctx, source, &icon);
         }
         self.note_firewall();
@@ -574,6 +677,7 @@ impl eframe::App for Dashboard {
         {
             self.updates_followed = Some(Instant::now());
             self.controller.follow_updates();
+            self.find_tunnel();
             self.look_around();
         }
         let closing = ctx.input(|input| input.viewport().close_requested());
@@ -689,12 +793,44 @@ mod tests {
     }
 
     #[test]
+    fn the_tray_switches_what_it_says() {
+        let mut rig = rig(Some(&config()));
+        rig.wait_for(|state| state.status == Status::Protected);
+        let ctx = rig.ctx.clone();
+        let obey = |rig: &mut Rig, command| {
+            let state = rig.dashboard.controller.state();
+            rig.dashboard.obey(&ctx, command, &state);
+        };
+        // Asking twice for the same is not the way back.
+        for _ in 0..2 {
+            obey(&mut rig, TrayCommand::Protect(false));
+            rig.wait_for(|state| state.status == Status::Paused);
+        }
+        obey(&mut rig, TrayCommand::Protect(true));
+        rig.wait_for(|state| state.status == Status::Protected);
+
+        let clock = rig.saved().desktop.clock;
+        obey(&mut rig, TrayCommand::Clock(!clock));
+        obey(&mut rig, TrayCommand::Notices(false));
+        obey(&mut rig, TrayCommand::CutOff(true));
+        rig.wait_for(|state| state.status == Status::Locked);
+        let saved = rig.saved();
+        assert!(saved.desktop.clock != clock && !saved.desktop.notify);
+
+        let state = rig.dashboard.controller.state();
+        let content = rig.dashboard.tray_content(&state);
+        assert_eq!(content.on_screen, Some((!clock, false)));
+        assert_eq!(content.icons.len(), state.apps.len());
+    }
+
+    #[test]
     fn the_first_saved_settings_start_protection() {
         let mut rig = rig(None);
         assert_eq!(rig.dashboard.tab, Tab::Settings);
         let problem = rig.dashboard.controller.problem();
         assert_eq!(problem, Some(&controller::Problem::NotConfigured));
 
+        rig.dashboard.draft.auto = false;
         rig.dashboard.draft.interface = "wg0".into();
         // The real service would be asked.
         rig.dashboard.draft.geo_sync = false;

@@ -58,6 +58,7 @@ src/
   windows_backend/elevation.rs    restart as administrator, protected folder
   windows_backend/termination.rs  cleanup on Ctrl+C, logoff and shutdown
   windows_backend/autostart.rs    the task that starts Argus with Windows
+  windows_backend/setup.rs        installs, updates and removes Argus
   windows_backend/instance.rs     a second start only shows the window of the first
   windows_backend/usage.rs        bytes per program, from the network events of Windows
   gui.rs                      window, tabs and the app's life cycle
@@ -69,6 +70,8 @@ src/
   gui/traffic.rs              bytes and latency of the tunnel, kept for 31 days
   gui/traffic/programs.rs     the same bytes per program
   gui/autostart.rs            the switch for starting with Windows
+  gui/setup.rs                the window for installing, updating and removing
+  gui/tips.rs                 cards that tell what Argus can do, and where
   gui/fonts.rs                Geologica and Golos Text, built in
   gui/related.rs              the other executables of an app: services, workers, updaters
   gui/draft.rs                connection settings while they are being edited
@@ -85,7 +88,8 @@ src/
   gui/views/firewall.rs, gui/views/firewall/   the list, a rule page, the editor
   gui/catalog.rs              installed programs and their icons
   gui/loader.rs               reads and writes the firewall, reads the catalog, in the background
-  gui/tray.rs, gui/icon.rs    tray menu and the drawn status icon
+  gui/tray.rs, gui/icon.rs    tray icon, its commands and the drawn status icon
+  gui/menu.rs, gui/menu/      the window that is the menu of the tray icon on Windows
   main.rs, bin/argus-gui.rs   entry points
 build.rs                      icon and version of the programs
 planned:
@@ -264,6 +268,13 @@ The window only displays the shared state and sends commands, so protection does
 depend on it. Closing it leaves the tray icon running. "Quit" runs the full exit
 sequence above before the program ends.
 
+**Tray menu.** A right click opens a window drawn by Argus: status, exit and both times on
+top, then switches for the protection, the kill switch, the clock and the notices, then the
+protected apps. Like the clock it is a layered window, in a thread that lives as long as
+the menu. A switch moves at once and goes back after two seconds if it had no effect. The
+commands name the wanted state, so a fast second click cannot do the opposite. With a
+screen reader running, the plain menu of Windows opens instead, with the same items.
+
 **Saving.** A change is validated, written, then reloaded. `Config::save` edits the
 existing file, so comments survive, and replaces it in one step. Rules such as the
 kill switch apply at once; connection settings wait for "Save and apply". Switching
@@ -316,7 +327,30 @@ to a little less than the adapter's counters.
 **Start with Windows.** The switch registers a task that starts `Argus.exe --hidden` at
 logon with the highest privileges. Whoever can replace the program of such a task becomes
 administrator, so it runs a copy in `Program Files\Argus`, not the file that was opened.
-The copy is not updated by itself; the settings say when it differs. A second start only
+The copy is not updated by itself; the settings say when it differs.
+
+**Installing.** `Argus.exe` is its own installer. Started from anywhere but
+`Program Files\Argus`, it offers to install or update, with the version read from the file
+that is there. After the user agreed, it starts itself again with administrator rights and
+the choices as arguments. The new file is copied next to the old one first, and only then
+is the running Argus closed, to keep the time without protection short. It is closed with
+the message of a Windows shutdown, which makes it resume the programs and restore the time
+zone; a process that does not answer is not killed, as that would leave programs frozen.
+Removing does the same, and then deletes the task, the shortcut, the entry in the list of
+apps and the program. A running program cannot delete its own file, so a hidden `cmd.exe`
+waits for its end.
+
+**Finding the tunnel.** With `auto = true`, the adapter is recognized by the start of its
+name or of the description of its driver (`KNOWN_TUNNELS` in `config.rs`). Hardware is never
+chosen. If several are active, the first in the order of that list wins; two equally good
+ones are an error, as with a prefix. So with `auto`, a second tunnel can take over when the
+first one is gone. Whoever wants only one gives its name.
+
+**Cards.** Cards tell what Argus can do, and where. They open at the first start, after an
+update that changed them (`CHANGED` in `gui/tips.rs`), and from the settings. Which version
+was seen is kept in `%LOCALAPPDATA%\argus\tips.txt`.
+
+**One instance.** A second start only
 brings up the window of the first one. The event used for that has to belong to
 administrators, so a normal program cannot keep Argus from starting.
 

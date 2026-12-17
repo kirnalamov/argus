@@ -16,6 +16,14 @@ macro_rules! font {
     };
 }
 
+/// The fonts of what lies on the desktop, as the dashboard has them.
+#[cfg(windows)]
+pub const ON_DESKTOP: [&[u8]; 3] = [
+    font!("Geologica-Light.ttf"),
+    font!("GolosText-Regular.ttf"),
+    font!("GolosText-SemiBold.ttf"),
+];
+
 pub fn set(ctx: &Context) {
     ctx.set_fonts(definitions());
 }

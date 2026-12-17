@@ -6,19 +6,14 @@
 
 use std::fs;
 use std::io;
-use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
-use std::ptr::{null, null_mut};
+use std::ptr::null_mut;
 use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
-use windows_sys::Win32::Foundation::{ERROR_SUCCESS, GetLastError};
+use windows_sys::Win32::Foundation::ERROR_SUCCESS;
 use windows_sys::Win32::Globalization::{GEOCLASS_NATION, GetUserGeoID, SetUserGeoID};
-use windows_sys::Win32::Security::{
-    AdjustTokenPrivileges, LUID_AND_ATTRIBUTES, LookupPrivilegeValueW, SE_PRIVILEGE_ENABLED,
-    SE_TIME_ZONE_NAME, TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES, TOKEN_QUERY,
-};
-use windows_sys::Win32::System::Threading::GetCurrentProcess;
+use windows_sys::Win32::Security::SE_TIME_ZONE_NAME;
 use windows_sys::Win32::System::Time::{
     DYNAMIC_TIME_ZONE_INFORMATION, EnumDynamicTimeZoneInformation, GetDynamicTimeZoneInformation,
     SetDynamicTimeZoneInformation, TIME_ZONE_ID_INVALID,
@@ -28,7 +23,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 use windows_sys::core::w;
 
-use super::process::open_token;
+use super::process::with_privilege;
 use super::{from_wide, last_error, lock};
 use crate::backend::{BackendError, OwnEnvironment, Result};
 use crate::config::HomeRegion;
@@ -327,7 +322,7 @@ impl Settings for WindowsSettings {
     fn set_zone(&self, zone: &Zone) -> Result<()> {
         let mut info = find_zone(&zone.key)?;
         info.DynamicDaylightTimeDisabled = zone.fixed.into();
-        with_time_zone_privilege(|| {
+        with_privilege(SE_TIME_ZONE_NAME, t!("changing the time zone"), || {
             // SAFETY: `info` is a complete entry from the system's own list.
             if unsafe { SetDynamicTimeZoneInformation(&raw const info) } == 0 {
                 return Err(last_error(t!("changing the time zone")));
@@ -377,51 +372,6 @@ pub(super) fn find_zone(key: &str) -> Result<DYNAMIC_TIME_ZONE_INFORMATION> {
         "this version of Windows has no time zone “{key}”",
         key
     )))
-}
-
-/// Accounts hold the privilege disabled, so it is switched on for just one call.
-fn with_time_zone_privilege(action: impl FnOnce() -> Result<()>) -> Result<()> {
-    // SAFETY: GetCurrentProcess returns a pseudo handle that is always valid.
-    let token = open_token(
-        unsafe { GetCurrentProcess() },
-        TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY,
-    )?;
-    let mut entry = LUID_AND_ATTRIBUTES::default();
-    // SAFETY: constant name and valid out pointer.
-    if unsafe { LookupPrivilegeValueW(null(), SE_TIME_ZONE_NAME, &raw mut entry.Luid) } == 0 {
-        return Err(last_error(t!("getting the right to change the time zone")));
-    }
-    let adjust = |attributes| {
-        let privileges = TOKEN_PRIVILEGES {
-            PrivilegeCount: 1,
-            Privileges: [LUID_AND_ATTRIBUTES {
-                Attributes: attributes,
-                ..entry
-            }],
-        };
-        // The call also "succeeds" when the account lacks the privilege; only the
-        // last error tells.
-        // SAFETY: valid token and a complete structure.
-        unsafe {
-            AdjustTokenPrivileges(
-                token.as_raw_handle(),
-                0,
-                &raw const privileges,
-                0,
-                null_mut(),
-                null_mut(),
-            ) != 0
-                && GetLastError() == ERROR_SUCCESS
-        }
-    };
-    if !adjust(SE_PRIVILEGE_ENABLED) {
-        return Err(BackendError::InsufficientPrivileges(t!(
-            "changing the time zone"
-        )));
-    }
-    let result = action();
-    adjust(0);
-    result
 }
 
 /// Reaches the taskbar clock, for example.

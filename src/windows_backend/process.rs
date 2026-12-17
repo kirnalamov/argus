@@ -8,13 +8,15 @@ use std::ptr::{null, null_mut};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use windows_sys::Win32::Foundation::{
-    ERROR_INVALID_PARAMETER, ERROR_MORE_DATA, FILETIME, GetLastError, HANDLE, INVALID_HANDLE_VALUE,
-    LocalFree, RtlNtStatusToDosError, STATUS_PROCESS_IS_TERMINATING, WAIT_OBJECT_0,
+    ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, ERROR_MORE_DATA, ERROR_SUCCESS, FILETIME,
+    GetLastError, HANDLE, INVALID_HANDLE_VALUE, LocalFree, RtlNtStatusToDosError,
+    STATUS_PROCESS_IS_TERMINATING, WAIT_OBJECT_0,
 };
 use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
 use windows_sys::Win32::Security::{
-    GetTokenInformation, TOKEN_DUPLICATE, TOKEN_ELEVATION, TOKEN_QUERY, TOKEN_USER, TokenElevation,
-    TokenUser,
+    AdjustTokenPrivileges, GetTokenInformation, LUID_AND_ATTRIBUTES, LookupPrivilegeValueW,
+    SE_DEBUG_NAME, SE_PRIVILEGE_ENABLED, TOKEN_ADJUST_PRIVILEGES, TOKEN_DUPLICATE, TOKEN_ELEVATION,
+    TOKEN_PRIVILEGES, TOKEN_QUERY, TOKEN_USER, TokenElevation, TokenUser,
 };
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
@@ -39,6 +41,7 @@ use windows_sys::Win32::System::Threading::{
     STARTUPINFOEXW, TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{GetShellWindow, GetWindowThreadProcessId};
+use windows_sys::core::PCWSTR;
 
 use super::events::JOB_KEY;
 use super::{canonical_image, last_error, lock, os_error, wide};
@@ -364,10 +367,31 @@ fn collect_tree(
     tree
 }
 
+/// Returns `None` if there is no such process.
+///
+/// An app may bring a service that runs as the system, and those let administrators
+/// look but not touch. The debug privilege opens them. Windows still keeps its own
+/// protected processes closed.
+fn open_to_suspend(pid: ProcessId) -> Result<Option<OwnedHandle>> {
+    let access = PROCESS_SUSPEND_RESUME | PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE;
+    let opened = open_process(pid, access);
+    match &opened {
+        Err(BackendError::Os { source, .. })
+            if source.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32) =>
+        {
+            // Without the privilege, the first refusal says more.
+            with_privilege(SE_DEBUG_NAME, t!("freezing a process"), || {
+                open_process(pid, access)
+            })
+            .or(opened)
+        }
+        _ => opened,
+    }
+}
+
 /// Returns `None` if the process has already exited.
 fn suspend(target: &Target) -> Result<Option<OwnedHandle>> {
-    let access = PROCESS_SUSPEND_RESUME | PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE;
-    let Some(handle) = open_process(target.pid, access)? else {
+    let Some(handle) = open_to_suspend(target.pid)? else {
         return Ok(None);
     };
     if has_exited(&handle) || (target.created.is_some() && created_at(&handle) != target.created) {
@@ -817,7 +841,7 @@ fn snapshot() -> Result<Vec<(ProcessId, ProcessId)>> {
 }
 
 /// Returns `None` if there is no such process.
-fn open_process(pid: ProcessId, access: u32) -> Result<Option<OwnedHandle>> {
+pub fn open_process(pid: ProcessId, access: u32) -> Result<Option<OwnedHandle>> {
     // SAFETY: no pointer arguments.
     let raw = unsafe { OpenProcess(access, 0, pid) };
     if let Some(handle) = owned(raw) {
@@ -838,6 +862,54 @@ pub fn open_token(process: HANDLE, access: u32) -> Result<OwnedHandle> {
     }
     // SAFETY: on success the token handle is valid and ours to close.
     Ok(unsafe { OwnedHandle::from_raw_handle(token) })
+}
+
+/// Accounts hold their privileges disabled, so one is switched on for just one call.
+/// `needed_for` is what to tell the user if the account lacks it.
+pub fn with_privilege<T>(
+    name: PCWSTR,
+    needed_for: &'static str,
+    action: impl FnOnce() -> Result<T>,
+) -> Result<T> {
+    // SAFETY: GetCurrentProcess returns a pseudo handle that is always valid.
+    let token = open_token(
+        unsafe { GetCurrentProcess() },
+        TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY,
+    )?;
+    let mut entry = LUID_AND_ATTRIBUTES::default();
+    // SAFETY: callers pass one of the constant names. Valid out pointer.
+    if unsafe { LookupPrivilegeValueW(null(), name, &raw mut entry.Luid) } == 0 {
+        return Err(last_error(needed_for));
+    }
+    let adjust = |attributes| {
+        let privileges = TOKEN_PRIVILEGES {
+            PrivilegeCount: 1,
+            Privileges: [LUID_AND_ATTRIBUTES {
+                Attributes: attributes,
+                ..entry
+            }],
+        };
+        // The call also "succeeds" when the account lacks the privilege; only the
+        // last error tells.
+        // SAFETY: valid token and a complete structure.
+        unsafe {
+            AdjustTokenPrivileges(
+                token.as_raw_handle(),
+                0,
+                &raw const privileges,
+                0,
+                null_mut(),
+                null_mut(),
+            ) != 0
+                && GetLastError() == ERROR_SUCCESS
+        }
+    };
+    if !adjust(SE_PRIVILEGE_ENABLED) {
+        return Err(BackendError::InsufficientPrivileges(needed_for));
+    }
+    let result = action();
+    adjust(0);
+    result
 }
 
 fn owned(raw: HANDLE) -> Option<OwnedHandle> {
@@ -931,6 +1003,23 @@ mod tests {
         let me = std::process::id();
         let tree = collect_tree(10, &[(10, 11), (11, 10), (me, 10)], |_| None);
         assert!(tree.len() == 2 && tree.iter().all(|t| t.pid != me));
+    }
+
+    /// Only opens the process and never suspends it.
+    #[test]
+    fn administrators_reach_processes_of_the_system() {
+        let is_winlogon = |pid: &ProcessId| {
+            let image = image_of(*pid).ok().flatten();
+            image.is_some_and(|image| image.ends_with("winlogon.exe"))
+        };
+        let mut pids = snapshot().unwrap().into_iter().map(|(pid, _)| pid);
+        // Only administrators can see where it lies.
+        let Some(pid) = pids.find(is_winlogon) else {
+            assert!(!is_elevated().unwrap());
+            return;
+        };
+        let opened = open_to_suspend(pid);
+        assert_eq!(opened.is_ok(), is_elevated().unwrap(), "{opened:?}");
     }
 
     #[test]

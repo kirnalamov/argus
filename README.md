@@ -40,6 +40,8 @@ your external address is at the moment. This check can be switched off.
   30 days.
 - **A clock and notifications** above all windows: your real time, at the place and in the
   size you like. On a bright background, the digits turn dark by themselves.
+- **A menu in the tray** with the status, the country of the exit and switches for the
+  protection, the network of the apps, the clock and the notifications.
 - **English and Russian.** The language follows Windows and can be changed in the
   settings at any time.
 
@@ -69,11 +71,15 @@ The addresses, the tunnel and the traffic in these pictures are made up.
 You need 64-bit Windows 10 or 11 and administrator rights.
 
 1. Download `Argus.exe` from the
-   [Releases](https://github.com/kirnalamov/argus/releases) page. It is a single program,
-   there is nothing to install.
-2. Start it and press “Restart as administrator”.
-3. In the settings, choose the adapter of your internal network or a proxy, and save.
-4. On the “Apps” page, add the programs to protect.
+   [Releases](https://github.com/kirnalamov/argus/releases) page. It is a single file and
+   its own installer.
+2. Start it and press “Install”. Argus goes to `C:\Program Files\Argus` and into the Start
+   menu. “Run without installing” leaves the file where it is.
+3. Press “Restart as administrator” if Argus asks for it. Cards then tell what it
+   can do, and where.
+4. In the settings, Argus finds the adapter of your internal network by itself. If it does
+   not know yours, switch the automatic choice off and pick it, or choose a proxy. Save.
+5. On the “Apps” page, add the programs to protect.
 
 `Argus.exe` is not signed, so SmartScreen may warn about an unknown publisher. To check
 that the file arrived intact, compare it with the sum in `Argus.exe.sha256`:
@@ -82,13 +88,25 @@ that the file arrived intact, compare it with the sum in `Argus.exe.sha256`:
 Get-FileHash .\Argus.exe -Algorithm SHA256
 ```
 
+### Updating
+
+Download the new `Argus.exe`, start it and press “Update”. It closes the running Argus,
+replaces it and starts it again; there is no protection for that moment. Settings and rules
+stay. Argus does not look for new versions by itself. The version you have is on the start
+screen.
+
+### Removing
+
+Windows settings → Apps → Installed apps → Argus → Uninstall. Argus first resumes the
+programs and gives Windows its time zone and region back. The settings and the firewall
+rules you made in Argus stay, unless you switch on their removal in the same window.
+
 ### Starting with Windows
 
-The switch is in the settings, under “Startup”. Argus creates a task in the Task Scheduler
-and starts when you sign in, without a window and without asking for rights. The task
-starts a copy in `C:\Program Files\Argus`, which ordinary programs cannot replace to gain
-administrator rights that way. Switching it off removes both the task and the copy. After
-an update of Argus, press “Replace with this one” in the same place.
+The switch is in the installer, and in the settings under “Startup”. Argus creates a task
+in the Task Scheduler and starts when you sign in, without a window and without asking for
+rights. The task starts the copy in `C:\Program Files\Argus`, which ordinary programs
+cannot replace to gain administrator rights that way.
 
 ### Where things are kept
 
@@ -97,7 +115,7 @@ an update of Argus, press “Replace with this one” in the same place.
 | Settings | `%ProgramData%\argus\config.toml` |
 | Traffic totals of 31 days | `traffic.txt` and `traffic_programs.txt` next to it |
 | Former time zone and region | `%LOCALAPPDATA%\argus\environment.toml` |
-| The copy that starts with Windows | `C:\Program Files\Argus\Argus.exe` |
+| The installed program | `C:\Program Files\Argus\Argus.exe` |
 
 The traffic files hold no addresses or websites: only the amount for every half hour, and
 in the second one the paths of the programs. Counting by app works while Argus runs with

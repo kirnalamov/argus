@@ -1,12 +1,13 @@
 //! Getting administrator rights, and a place that only administrators can change.
 
+use std::ffi::OsStr;
 use std::io;
 use std::path::Path;
 use std::ptr::{null, null_mut};
 
 use windows_sys::Win32::Foundation::{
-    ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS, GetLastError,
-    LocalFree,
+    ERROR_ALREADY_EXISTS, ERROR_CANCELLED, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND,
+    ERROR_SUCCESS, GetLastError, LocalFree,
 };
 use windows_sys::Win32::Security::Authorization::{
     ConvertStringSecurityDescriptorToSecurityDescriptorW, GetNamedSecurityInfoW, SDDL_REVISION_1,
@@ -27,23 +28,34 @@ use crate::backend::{BackendError, Result};
 /// Starts this program again with administrator rights, which makes Windows ask the
 /// user. `file` is its only argument.
 pub fn restart_elevated(file: &Path) -> Result<()> {
+    // Windows file names cannot contain quotes.
+    let mut argument = std::ffi::OsString::from("\"");
+    argument.push(file);
+    argument.push("\"");
+    run_elevated(&argument)
+}
+
+/// Whether the user said no when Windows asked.
+pub fn is_refusal(error: &BackendError) -> bool {
+    matches!(error, BackendError::Os { source, .. }
+        if source.raw_os_error() == Some(ERROR_CANCELLED as i32))
+}
+
+/// The same with a whole command line, in which quotes are up to the caller.
+pub fn run_elevated(arguments: &OsStr) -> Result<()> {
     let failed = |source| BackendError::Os {
         context: t!("restarting as administrator").into(),
         source,
     };
     let program = wide(std::env::current_exe().map_err(failed)?);
-    // Windows file names cannot contain quotes.
-    let mut argument = std::ffi::OsString::from("\"");
-    argument.push(file);
-    argument.push("\"");
-    let argument = wide(argument);
+    let arguments = wide(arguments);
     // SAFETY: NUL-terminated strings, and null where allowed.
     let result = unsafe {
         ShellExecuteW(
             null_mut(),
             w!("runas"),
             program.as_ptr(),
-            argument.as_ptr(),
+            arguments.as_ptr(),
             null(),
             SW_SHOWNORMAL,
         )
