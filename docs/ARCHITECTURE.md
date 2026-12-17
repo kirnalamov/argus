@@ -1,0 +1,483 @@
+# Argus: architecture
+
+`argus` confines chosen applications to a secure tunnel interface or to a local
+proxy. It needs no account or control server and sends no telemetry. The one
+outside contact is the optional exit detection, which asks an IP echo service of
+your choice through the tunnel or proxy.
+
+## Status
+
+| Part | State |
+|---|---|
+| Config, backend contract, secure launch sequence | Done |
+| Windows backend: filters, launch, freeze, proxy mode, time zone and region | Done |
+| Windows: network and process events | Done |
+| Supervisor with exit verification | Done |
+| Dashboard and tray (`gui` feature) | Done on Windows |
+| Linux and macOS backends, including their time zone sync | Not started, returns `Unsupported` |
+
+## Programs
+
+- `argus-gui [--hidden] [config.toml]` is the dashboard and tray. Build it with
+  `--features gui`. Without an argument it uses `%ProgramData%\argus\config.toml`.
+- `argus run <config.toml> [app name]...` is the same protection in a console, until
+  Ctrl+C. Named apps are launched as soon as that is safe.
+- `argus check <config.toml>` tests a configuration.
+- `argus exit <config.toml>` detects and prints the exit location.
+
+`argus-gui` and `argus run` need administrator rights to protect anything.
+
+## Modules
+
+```
+src/
+  config.rs                   strict config.toml parsing and validation
+  config/package.rs           Microsoft Store apps: AUMID, folder of the current version
+  config/versioned.rs         programs whose folder changes with every version
+  config/save.rs              saving without losing comments
+  backend.rs                  SecurityBackend trait, secure_launch()
+  supervisor.rs               the state machine below
+  verify.rs                   exit check against [verification]
+  lang.rs                     the chosen language, t!() and tf!() for every text
+  lang/ru.rs                  the Russian dictionary, by the English texts of the source
+  activity.rs                 the last 1000 log lines, in memory only
+  geo_sync.rs                 exit detection: echo service, database, time zone
+  geo_sync/bound.rs           HTTP client pinned to one network interface
+  geo_sync/proxy.rs           proxy addresses and system proxy settings
+  geo_sync/tables.rs          IANA -> Windows zones, country -> GeoID and zone
+  geo_sync/places.rs          city names, the zones of a country
+  geo_sync/names.rs           country names, whatever the language of Windows
+  windows_backend.rs          trait implementation, tunnel and proxy lookup
+  windows_backend/wfp.rs      tier 1: filter plan and WFP engine
+  windows_backend/process.rs  tiers 2 and 3: launch, job objects, freeze
+  windows_backend/environment.rs  tier 4: time zone, region, rollback
+  windows_backend/events.rs       network and new-process notifications
+  windows_backend/network.rs      what reveals a changed tunnel server
+  windows_backend/package.rs      Store packages: install folder, manifest, activation
+  windows_backend/listener.rs     which process serves the proxy port
+  windows_backend/elevation.rs    restart as administrator, protected folder
+  windows_backend/termination.rs  cleanup on Ctrl+C, logoff and shutdown
+  windows_backend/autostart.rs    the task that starts Argus with Windows
+  windows_backend/instance.rs     a second start only shows the window of the first
+  windows_backend/usage.rs        bytes per program, from the network events of Windows
+  gui.rs                      window, tabs and the app's life cycle
+  gui/controller.rs           owns the supervisor and the config file
+  gui/head.rs                 the head of Argus: which eyes are open, and the light around it
+  gui/splash.rs               the start, which follows the real state
+  gui/desktop.rs, gui/canvas.rs   the user's own clock and the notice, drawn without egui
+  gui/clock.rs                time, date and city of a region
+  gui/traffic.rs              bytes and latency of the tunnel, kept for 31 days
+  gui/traffic/programs.rs     the same bytes per program
+  gui/autostart.rs            the switch for starting with Windows
+  gui/fonts.rs                Geologica and Golos Text, built in
+  gui/related.rs              the other executables of an app: services, workers, updaters
+  gui/draft.rs                connection settings while they are being edited
+  gui/views.rs, gui/views/    the pages: overview, apps, firewall, journal, settings
+  gui/theme.rs                colors, fonts, controls, flags and app icons
+  gui/firewall.rs             Windows Firewall model and the verdict per program
+  gui/firewall/com.rs         reads and writes rules through COM, finds policy rules
+  gui/firewall/engine.rs      the writing: planning, rollback, in-memory fake
+  gui/firewall/explain.rs     one plain sentence per rule
+  gui/firewall/form.rs        editor settings, new rules, hints about risks
+  gui/firewall/preset.rs      ready-made sets of rules, and recognizing them
+  gui/firewall/follow.rs      moves rules to the folder of a new version
+  gui/firewall/groups.rs      rules grouped by program, verdicts, help text
+  gui/views/firewall.rs, gui/views/firewall/   the list, a rule page, the editor
+  gui/catalog.rs              installed programs and their icons
+  gui/loader.rs               reads and writes the firewall, reads the catalog, in the background
+  gui/tray.rs, gui/icon.rs    tray menu and the drawn status icon
+  main.rs, bin/argus-gui.rs   entry points
+build.rs                      icon and version of the programs
+planned:
+  linux_backend.rs            nftables, cgroup v2, rtnetlink
+  macos_backend.rs            pf anchor, SCDynamicStore
+```
+
+## What each tier is for
+
+**Tier 1 is the guarantee.** The filters are bound to the tunnel's LUID, so when
+the tunnel disappears the kernel is already blocking; nothing has to react in
+time. Tiers 2 and 3 stop an app from misbehaving while offline, and close the DNS
+gap described below. They are not what prevents packet leaks.
+
+Filters for each protected executable, with that app's own rules, at the ALE connect and accept layers for
+IPv4 and IPv6, heaviest first:
+
+1. Permit if the local interface is the tunnel (omitted while the app is offline).
+2. Permit loopback (if `allow_loopback`).
+3. Block, marked final so no other firewall rule can override it.
+
+An executable that several apps use gets the strictest of their rules.
+
+Updates are a single transaction, so there is no moment without rules.
+
+A blocked TCP connection fails at once with "access denied". Blocked UDP is dropped
+on the way out without an error, so an app only notices that no reply comes.
+
+## Proxy mode
+
+With `[proxy]` instead of `[tunnel]`, protected apps may connect only to the
+proxy's address and port on this machine. WFP cannot see which program is at the
+other end of a connection, so the proxy's identity is enforced on its side:
+
+- Before any rule is applied, every process listening on the port must be the
+  configured executable.
+- An accept rule then lets only that executable answer on the port, so nothing can
+  take it over while the proxy is down.
+
+Differences from tunnel mode:
+
+- **Direct DNS from protected apps is always blocked:** ports 53 and 853 are closed
+  to them, even on loopback, where a local resolver could pass lookups on.
+- **DNS can still leak through Windows.** If an app asks Windows to resolve a name
+  instead of passing it to the proxy, the Windows DNS service sends the lookup over
+  the normal network. Set the app to resolve through the proxy. `guard_dns = true`
+  blocks such lookups, but also DNS for everything else except the proxy.
+- `allow_loopback` is off by default. Some apps use loopback internally and may
+  need it.
+- SOCKS over UDP does not work if the proxy uses a separate port for it.
+
+## Tier 4: exit detection and environment sync
+
+1. Ask an echo service for the public address. In tunnel mode the socket is pinned
+   to the tunnel adapter; in proxy mode host names are resolved by the proxy.
+   Neither ever falls back to a direct connection.
+2. Find the country and time zone, best source first: the database's own time zone,
+   its coordinates (`tzf-rs`), the zone that a service reports, then the country
+   alone. The first service only knows the country. For countries with several zones,
+   such as the US, the next ones are asked as well, once per exit address. If none
+   knows the zone, it is left unchanged, not guessed. The region is set in any case.
+3. Save the original settings to `%LOCALAPPDATA%\argus\environment.toml`, then
+   change the time zone and region.
+
+**Rollback.** Both settings survive a reboot, and no handler runs after a forced
+kill or a power cut. The saved file covers those cases: the next start restores from
+it. Settings the user changed in the meantime are kept.
+
+**Database.** None is bundled. GeoLite2 needs a MaxMind account and restricts
+redistribution; DB-IP Lite requires attribution. Point `geo_sync.database` at a
+file, or compile one in with the `embed-geo-db` feature.
+
+**Zone table.** It comes from Windows' own CLDR data, corrected where that lagged
+behind IANA. `cargo test --lib -- --ignored` compares all entries again. It needs a
+Windows version that knows the newest zones, such as "British Columbia Standard
+Time"; older ones report an error for those exits.
+
+**Side effects.** The time zone is system-wide: calendars, logs and scheduled tasks
+see it too. The region belongs to the user running the agent. Windows' "Set time
+zone automatically" can override the sync, so switch it off. Language, keyboard
+layouts and number formats are not changed.
+
+## Supervisor
+
+One thread makes all decisions. Others read `Arc<RwLock<AgentState>>` and send
+commands through a `SupervisorHandle`: launch, pause, resume, reload, stop.
+
+| State | Filters | Protected apps |
+|---|---|---|
+| Protected | tunnel or proxy permitted | running |
+| Checking, also while the tunnel carries nothing | block only | frozen |
+| Blocked: the exit was rejected or did not answer | block only | frozen |
+| Tunnel lost | block only | frozen |
+| Kill switch (`lock_mode`) | block only | running, without network |
+| Failed: the filters could not be set | unknown | frozen |
+| Paused | none | running unprotected |
+
+Order matters:
+
+- **Tunnel lost:** freeze first, then apply the block-only policy. That policy
+  lifts the DNS guard so the tunnel client can resolve its server.
+- **Tunnel back, or server changed:** freeze, check the exit against
+  `[verification]`, sync the time zone and region, permit the path, then resume.
+- **Launch:** only happens while apps may run. The process is created suspended, the
+  path is looked up again, and then it is resumed. A Store app cannot be created
+  suspended: Windows starts it itself through `IApplicationActivationManager`. So the
+  path is checked first, and the filters, which are bound to the tunnel, are the
+  protection in the instant after. The process that comes up is joined to a job
+  object, which makes `on_agent_exit = "terminate"` work for it, and is killed if it
+  is elevated or is a program the rules do not cover. If it cannot join the job (it
+  may be in another one), the journal says that it will not close with Argus.
+- **Reload:** settings are replaced in place. The filters change in one transaction,
+  so there is no gap.
+- **Start:** apply filters, then restore the environment in case the last run
+  crashed. The filters come first because they detect a second running agent, whose
+  sync must not be undone.
+- **Exit:** kill `terminate` apps, resume the others, remove the filters, restore
+  the environment.
+
+**Events are hints to look again.** `NotifyIpInterfaceChange`, `NotifyRouteChange2`
+and `NotifyUnicastIpAddressChange` report network changes, and a job object port
+reports new child processes. A look every 2 seconds covers missed events.
+
+**The DNS guard must not outlive the tunnel.** It blocks DNS outside the tunnel for
+all programs, the tunnel client included. Many clients keep their adapter while they look
+for another server, so an adapter that is up proves nothing. The guard is therefore in
+force only while the exit is verified: in `Protected` and `Locked`. If no service
+answers twice in a row, or once after a network change, apps are frozen and the guard is
+lifted until the tunnel works again. Without `[geo_sync]`, exit rules or
+`[verification]` there are no checks, and a dead tunnel goes unnoticed as long as its
+adapter exists.
+
+While the guard is off, the names of the IP services may be looked up outside the
+tunnel. The requests themselves never leave it.
+
+**Server changes.** A tunnel client often keeps its adapter when it switches servers.
+`path_revision` therefore also covers the tunnel's addresses and routes, and the
+routes that clients add to reach their server outside the tunnel. In proxy mode it
+covers the proxy's process. A switch that leaves no such trace, for example inside
+a proxy client, is only noticed by the regular check: every `interval_secs`, or
+every 60 seconds without `[verification]`. Until then apps keep running at the new
+exit.
+
+**Child processes** with another executable get the same rules as soon as they are
+seen. They are listed in the dashboard and can be added to `helpers`, which covers
+them from the start. The rules match the executable everywhere, so if an app starts
+`powershell.exe`, every PowerShell on the machine is confined until the agent quits.
+
+`ExitLocation` implements `Display` as a status line, for example
+`NL · 203.0.113.7 · Europe/Amsterdam`.
+
+## Rules of one app
+
+Each `[[app]]` can override the general rules: `lock_mode`, `allow_loopback` and
+`on_agent_exit`. It can also accept only certain exits:
+
+| `exit_rule` | The app may run at |
+|---|---|
+| `any` (default) | every exit of the tunnel |
+| `ips` | the addresses in `allowed_ips` |
+| `country` | any exit in `allowed_country` |
+
+At another exit, `on_wrong_exit` decides: `freeze` suspends the app, `offline` lets
+it run without a network. Other apps are not affected. A launch waits for the right
+exit. These rules need the exit to be known, so an app with a rule stays held when
+the echo service does not answer.
+
+Some tunnels use several exit addresses on one server. A country rule suits them better
+than saved addresses.
+
+`[verification]` is different: it applies to all apps at once.
+
+## Dashboard and tray
+
+The window only displays the shared state and sends commands, so protection does not
+depend on it. Closing it leaves the tray icon running. "Quit" runs the full exit
+sequence above before the program ends.
+
+**Saving.** A change is validated, written, then reloaded. `Config::save` edits the
+existing file, so comments survive, and replaces it in one step. Rules such as the
+kill switch apply at once; connection settings wait for "Save and apply". Switching
+between tunnel and proxy resets `guard_dns` and `allow_loopback` to the defaults of
+the new mode.
+
+**Settings file.** The default folder is created so that only administrators can
+write to it. A folder or file there that belongs to a normal user is refused, since
+any program could have planted it. A file given as an argument is not checked.
+
+**Former name.** The program was called `guard`. If Argus has no settings yet, it
+takes over `%ProgramData%\guard\config.toml`, and also the saved time zone and region
+of a `guard` that crashed. The packet filters keep their identifiers, so the two
+programs refuse to run at the same time.
+
+**Own region.** `[home]` names the country and time zone that Windows gets back when
+protection is switched off. Without it, what Windows had before comes back.
+
+**Languages.** The source holds the English texts, inside `t!("...")` or, with values,
+`tf!("... {name}", name)`. `lang/ru.rs` maps each of them to Russian, so a switch takes
+effect with the next picture and needs no restart. Word forms are one entry separated by
+`|`: two in English, three in Russian. A test reads the source and fails if a text lacks its
+translation, or if the two name different values. Config files, state files and the way
+Argus recognizes its own firewall rules do not depend on the language; lines already in the
+journal stay as they were written.
+
+**On the desktop.** The clock and the notice are layered windows in a thread of their
+own, so they work while the dashboard is hidden. The clock is above all programs, or
+with `clock_on_top = false` directly above the desktop, and lets clicks through. From the
+settings it can be dragged and resized; its place is kept as a share of the screen, so it
+survives another resolution. Its letters are dark on a bright background: twice a second
+it reads the pixels of its own rectangle, takes the average brightness and forgets them. A
+change has to be clear and to last for two looks, so a film does not make it flicker. The
+notice appears when the country or time zone of a *verified* exit changes; a new address in
+the same region is not announced. It waits while a program fills the screen. Both can
+be switched off in `[desktop]`.
+
+**Statistics.** The numbers are the counters of the tunnel adapter, so they include
+programs that Argus does not protect. They are not available for a proxy. `traffic.txt`
+next to the settings holds sums per half hour for 31 days and no addresses. Latency is
+measured on the exit checks that run anyway, so it causes no traffic.
+
+The same chart can be split by program. The bytes come from the events that Windows'
+network stack writes for tracing (`Microsoft-Windows-Kernel-Network`), in a session that
+needs administrator rights. Only transfers from or to an address of the tunnel count, and
+only the program and the size are kept, in `traffic_programs.txt`: the paths of programs
+and their sums per half hour. They leave out headers and retransmissions, so they add up
+to a little less than the adapter's counters.
+
+**Start with Windows.** The switch registers a task that starts `Argus.exe --hidden` at
+logon with the highest privileges. Whoever can replace the program of such a task becomes
+administrator, so it runs a copy in `Program Files\Argus`, not the file that was opened.
+The copy is not updated by itself; the settings say when it differs. A second start only
+brings up the window of the first one. The event used for that has to belong to
+administrators, so a normal program cannot keep Argus from starting.
+
+**Countries.** Windows has no flags in its fonts, so they come from `assets/flags.png`.
+The country of a saved address is stored with it. For an address typed by hand it is
+known only with a location database, or once that address has been the exit.
+
+**Catalog.** "Add app" lists the programs of the Start menu. Parts of Windows and
+uninstallers are left out. Store apps are listed too, from the same folder. The
+program of each comes from the `Executable` of its `Application` in the package's
+`AppxManifest.xml`, read with `IAppxFactory`. Apps without a program of their own
+(hosted web apps, parts of Windows in `SystemApps`) and framework packages are left
+out. An app in the list is recognised by its AUMID.
+
+**Store apps.** Such an app is saved with `package = "PackageFamilyName!AppId"`, and
+`path` is its main program. Its folder, `WindowsApps\Name_1.2.3.0_x64__id\`, changes
+with every update, so every look of the supervisor asks Windows for the family's
+current version (`GetPackagesByPackageFamily`). Only when the full name changes, the
+folder is scanned for `.exe` files, `path` moves into the new folder, and the old
+version's programs stay covered until they are deleted or Argus restarts. All
+executables of the current version get the app's rules, which is deliberate: the
+whole app folder is the app. They are computed, never written to `config.toml`, and
+two configurations that differ only in them are equal.
+
+**Windows Firewall.** The page groups the rules by program and says in one sentence
+what each does. Argus cannot override a block there, and where outgoing traffic is
+blocked by default an app also needs an allow rule. The page of each app says whether
+it has one. That answer covers rules for programs, ports, addresses and adapters; rules
+for services, Store apps or single users are listed but not counted.
+
+The page also edits, and only on an explicit click. Writing needs administrator rights;
+without them the editor is read-only and offers the restart. All COM work runs on the
+loader's background thread, and the list is read again after every write. New rules get
+the group "Argus". The writing sits behind small traits, so the planning is tested
+against an in-memory fake. A rule is deleted by renaming the enumerated rule to a unique
+GUID and removing that name, because `Remove` deletes by name and rules share names. A
+rule is found again by comparing every field of the snapshot; if anything differs, the
+write is refused. An edit that fails half way is rolled back. Rules of the kill switch
+(`IncyKillSwitch*`) and group-policy rules are never changed. Windows and service rules
+can only be switched on or off, after a confirmation. Rules that would block the tunnel
+client or all programs get a warning, and rules that block everything cannot be created.
+Where the tunnel client's kill switch keeps programs in the tunnel, an allow rule for a
+program that Argus does not protect gets a warning too: it opens a way past the tunnel. The
+preview example keeps its writes in memory and never touches the real firewall.
+
+**Presets.** A block beats an allow in Windows Firewall, so a preset is made of blocks for
+everything that is not wanted. "Only through the tunnel" blocks `Lan` and `Wireless` for
+all addresses but 127.0.0.0/8 and leaves the tunnel alone because Windows does not count a
+virtual adapter as either. If the tunnel adapter does claim to be Ethernet or Wi-Fi, the
+editor says so. A preset adds allow rules only where Windows blocks outgoing traffic by
+default and no tunnel kill switch relies on that. Presets are recognized by what the rules
+do, not by their names. These rules are a second layer: what protects the apps of Argus
+are the packet filters of tier 1.
+
+**Other executables of an app.** The editor lists the programs in the folder of the app,
+with services and workers first, and gives the rules to all that are ticked.
+
+**Rules follow updates.** A rule names one full path. Store packages, Squirrel apps and
+browsers get a new folder with every version, and the old rule silently stops working.
+`[[firewall]]` remembers the package or folder and the relative paths. Argus looks every 5
+seconds whether the newest version has changed, and before it starts or resumes an app.
+While a process of the old version runs, or a browser still has the old version on disk,
+the rule is copied and the old one removed later. Rules of Argus are always followed,
+others only after a click, and never those of a tunnel client or a policy.
+
+**Working on the looks.** `cargo run --features gui --example gui_preview -- <config>`
+opens the dashboard without enforcing anything.
+
+**Other systems.** The window itself is cross-platform. On Linux the tray needs GTK
+and its event loop, which is not set up yet.
+
+## Where the requirements conflict with "zero-leak"
+
+**Agent crash on Windows.** A dynamic WFP session removes the rules when the agent
+dies, as required. Running apps then have normal network access, which is a leak.
+Frozen apps stay frozen, since nothing is left to resume them.
+- `on_agent_exit = "terminate"` closes the gap for apps the agent launched: the
+  kernel kills them along with the agent. The default is `"release"`, as specified.
+- Covering apps started elsewhere needs persistent block filters, which survive a
+  crash but require a recovery path if the agent never returns.
+
+**DNS.** The Windows DNS service sends lookups on behalf of apps, so per-app
+filters never see them. `guard_dns` blocks ports 53 and 853 outside the tunnel for
+*all* programs while the tunnel works. It does not cover DNS over HTTPS by the OS
+resolver (off by default), LLMNR or mDNS.
+
+**Process monitoring is not pre-launch.** ETW, WMI and the Linux proc connector
+report a process after it has started. On Windows this causes no leak, because the
+filters match the path before the app ever runs.
+
+## Known limits
+
+- **Filters match the executable path.** A copied executable is not covered. Apps
+  that update into a new `app-x.y.z` folder next to `Update.exe`, such as Discord, are
+  followed automatically, and so are Store apps added from the catalog. A Store app
+  added by choosing its file is an ordinary path, and is lost at the next update.
+- **Store apps** have a `WindowsApps` folder that cannot be listed, but whose package
+  folders can be read. A folder with more than 512 programs, or deeper than 8 levels,
+  is covered only in part. Processes of a package that are not in its folder, such as
+  a system broker, are covered as soon as they are seen, like any child process. The
+  working directory is ignored when launching them. An uninstalled app leaves its
+  entry pointing at a missing file, which is as harmful as any other missing file:
+  the filters cannot be set until the entry is removed.
+- **Child processes with a different executable** have network access for the moment
+  until the supervisor has seen them, unless listed in `helpers`. If the app was
+  started outside `argus`, that can take until the next look, up to 2 seconds.
+- **Delegated traffic** is not covered: an app can ask another program (BITS, the
+  default browser, a local proxy) to connect for it.
+- **`config.toml` needs an administrator-only location.** If normal programs can
+  write to it, they can switch protection off. The dashboard's default is safe; with
+  your own path it is up to you.
+- **Rules follow updates only while Argus runs.** An executable that is new in an update
+  has no rule until it is ticked in the editor.
+- **The task for autostart** belongs to the account that switched it on. If the rights
+  came from another administrator's password, Argus starts when *that* user signs in.
+- Administrators and kernel drivers can remove any of this.
+
+## Other platforms
+
+**Linux.** Place apps in a dedicated cgroup and match it in an nftables output
+chain with `socket cgroupv2` and `oifname`. Children inherit the cgroup, which
+avoids the path problem above. nftables rules survive an agent crash, so Linux
+fails closed. `POSIX_SPAWN_START_SUSPENDED` does not exist here: have the child
+enter the cgroup and stop itself before `exec`. `fanotify` with
+`FAN_OPEN_EXEC_PERM` can hold back executions started elsewhere; the proc
+connector cannot. For tier 4, call `SetTimezone` on `org.freedesktop.timedate1` and
+start apps with matching `TZ`, `LANG` and `LC_ALL`. The locale must be installed, or
+programs fall back to `C`.
+
+**macOS.** pf cannot match applications, only users and groups, and only for TCP
+and UDP. The launcher can run apps under a dedicated group and block that group
+outside `utun`, but apps started from Finder are not covered. True per-app
+filtering needs a Network Extension, and blocking launches needs Endpoint
+Security. Apple must approve the Endpoint Security entitlement, and both need a
+signed app. For tier 4, use `systemsetup -settimezone`, which needs root, and the
+same variables; `CFTimeZone` only affects the calling process.
+
+## Tests
+
+`cargo test` needs no special rights. The packet filter tests install real rules,
+so they are ignored by default and need an elevated terminal:
+
+```powershell
+cargo test --test windows_firewall -- --ignored --test-threads=1
+```
+
+This one runs the whole agent on a connected tunnel, also from an elevated terminal.
+A test app keeps trying to bypass the tunnel through launch, kill switch, tunnel
+loss, a wrong exit address, pause and exit. "Tunnel loss" points the agent at a missing adapter, so the tunnel
+is left alone:
+
+```powershell
+$env:ARGUS_TUNNEL = 'wg0'; $env:ARGUS_ROUTER = '192.168.1.1'
+cargo test --test windows_end_to_end -- --ignored --nocapture
+```
+
+It cannot check `guard_dns` if the tunnel client blocks direct DNS itself, and then says
+so. The packet filter tests cover that rule.
+
+This one changes the real time zone and region for a moment. It needs no elevation:
+
+```powershell
+cargo test --test windows_environment -- --ignored
+```

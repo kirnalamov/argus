@@ -1,0 +1,173 @@
+# Argus
+
+![Argus. Apps go online only through the internal network](docs/images/logo.png)
+
+Argus is a kill switch for single programs on Windows. The programs you choose reach the
+internet only through your internal network or a local proxy, and all others work as
+usual. If the tunnel drops, the chosen programs lose the network in the same second and
+freeze until it is back.
+
+Argus does not create a network itself: it works with the one you are already connected
+to. It is named after the giant with a hundred eyes from Greek myth, who never closed all
+of them at once.
+
+> Argus does not provide access to any network, contains no servers and is not meant for
+> getting around blocks. Its job is to restrict programs: to keep them off the internet
+> when the connection they need is missing.
+
+Everything happens on your computer: no account, no servers of our own and no telemetry.
+Argus contacts the outside for one thing only: it asks, through the tunnel or proxy, what
+your external address is at the moment. This check can be switched off.
+
+![Overview: protection is on, country of the exit, traffic and journal](docs/images/overview.png)
+
+## What it does
+
+- **A kill switch for each program.** The rules sit in the Windows kernel (WFP) and are
+  tied to the adapter of the internal network. Once the adapter is gone, there is no way
+  out, and nothing has to react first.
+- **Freezing.** While there is no protection, a program is paused and loses nothing.
+- **Allowed exits.** A program can be limited to certain IP addresses or to a country.
+- **Time zone and region** of Windows follow the country of the exit, and come back when
+  you switch protection off.
+- **Windows Firewall in plain words.** What each program is allowed to do, ready-made
+  presets (“Only through the tunnel”, “Only websites”, “Only the local network”, “Block
+  completely”) and a search for the helper `.exe` files of the same app.
+- **Rules keep up with updates.** Apps from the Microsoft Store, browsers and programs
+  with folders like `app-1.2.3` have a new path after every update. Argus moves the rules
+  there by itself and says so in the journal.
+- **A traffic chart**: the whole tunnel together or app by app, for an hour, a day or
+  30 days.
+- **A clock and notifications** above all windows: your real time, at the place and in the
+  size you like. On a bright background, the digits turn dark by themselves.
+- **English and Russian.** The language follows Windows and can be changed in the
+  settings at any time.
+
+## What it looks like
+
+The addresses, the tunnel and the traffic in these pictures are made up.
+
+**Apps.** Each program has its own rules: any exit, saved IP addresses or a country.
+
+![The page of an app with a list of saved IP addresses](docs/images/apps.png)
+
+**Firewall.** Presets for all `.exe` files of an app at once.
+
+![The editor for firewall rules with its presets](docs/images/firewall.png)
+
+<details>
+<summary>More pictures: traffic by app, and the settings</summary>
+
+![Traffic chart by app](docs/images/usage.png)
+
+![Settings: usual region and the clock on the screen](docs/images/settings.png)
+
+</details>
+
+## Installation
+
+You need 64-bit Windows 10 or 11 and administrator rights.
+
+1. Download `Argus.exe` from the
+   [Releases](https://github.com/kirnalamov/argus/releases) page. It is a single program,
+   there is nothing to install.
+2. Start it and press “Restart as administrator”.
+3. In the settings, choose the adapter of your internal network or a proxy, and save.
+4. On the “Apps” page, add the programs to protect.
+
+`Argus.exe` is not signed, so SmartScreen may warn about an unknown publisher. To check
+that the file arrived intact, compare it with the sum in `Argus.exe.sha256`:
+
+```powershell
+Get-FileHash .\Argus.exe -Algorithm SHA256
+```
+
+### Starting with Windows
+
+The switch is in the settings, under “Startup”. Argus creates a task in the Task Scheduler
+and starts when you sign in, without a window and without asking for rights. The task
+starts a copy in `C:\Program Files\Argus`, which ordinary programs cannot replace to gain
+administrator rights that way. Switching it off removes both the task and the copy. After
+an update of Argus, press “Replace with this one” in the same place.
+
+### Where things are kept
+
+| What | Where |
+|---|---|
+| Settings | `%ProgramData%\argus\config.toml` |
+| Traffic totals of 31 days | `traffic.txt` and `traffic_programs.txt` next to it |
+| Former time zone and region | `%LOCALAPPDATA%\argus\environment.toml` |
+| The copy that starts with Windows | `C:\Program Files\Argus\Argus.exe` |
+
+The traffic files hold no addresses or websites: only the amount for every half hour, and
+in the second one the paths of the programs. Counting by app works while Argus runs with
+administrator rights.
+
+All keys of the settings file are described in [config.example.toml](config.example.toml).
+
+## What Argus does not promise
+
+- Only the programs you added are protected. All others use the network as usual.
+- Protection lasts as long as Argus runs. When it is closed, its rules go away. Whether
+  the programs are then released or closed is up to the settings.
+- The presets on the “Firewall” page create ordinary Windows rules. Those stay without
+  Argus, but nobody moves them to new versions of the programs then.
+- Argus cannot hold a program that has administrator rights: it can change any rule.
+- In proxy mode, Windows itself may look up the names of websites past the proxy. Switch
+  on DNS through the proxy in the program.
+
+More about it: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
+## Building
+
+You need [Rust](https://rustup.rs) 1.88 or later and the Visual C++ Build Tools.
+
+```powershell
+cargo build --release --features gui --bin argus-gui
+```
+
+The result is `target\release\argus-gui.exe`. Pictures, fonts, the icon and the C++
+libraries are already inside.
+
+Checks:
+
+```powershell
+cargo fmt --check
+```
+
+```powershell
+cargo clippy --features gui --all-targets
+```
+
+```powershell
+cargo test --features gui --lib
+```
+
+To look at the window without changing anything in the system:
+
+```powershell
+cargo run --features gui --example gui_preview -- config.toml
+```
+
+### GitHub Actions
+
+[build.yml](.github/workflows/build.yml) checks and builds every commit on `main`. The
+finished `Argus.exe` is among the artifacts of the run. To publish a release, raise
+`version` in `Cargo.toml` and push a tag with the same number:
+
+```powershell
+git tag v0.1.0
+```
+
+```powershell
+git push origin v0.1.0
+```
+
+## Work of others
+
+Flags: [Twemoji](https://github.com/jdecked/twemoji), © Twitter, Inc and other
+contributors, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). More in
+[assets/README.md](assets/README.md).
+
+Fonts: Geologica and Golos Text, SIL Open Font License 1.1. More in
+[assets/fonts/README.md](assets/fonts/README.md).

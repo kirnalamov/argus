@@ -1,0 +1,117 @@
+# Everything is local: no account, no control server, no telemetry.
+# Unknown keys are errors. Use 'single quotes' for Windows paths.
+
+[tunnel]
+# Set exactly one name. On Windows this is the adapter name shown by
+# `Get-NetAdapter`. Physical adapters are refused.
+interface = "wg0"
+# interface_prefix = "wg"
+
+# Use this INSTEAD of [tunnel] for a local proxy client (xray, sing-box, v2ray).
+# Protected apps may then reach only this port, and only this program may serve
+# it. The apps must be set to use the proxy, including for DNS lookups.
+# [proxy]
+# url = "socks5://127.0.0.1:10808"   # omit to use the Windows proxy settings
+# process = 'C:\Tools\xray\xray.exe'
+
+[policy]
+# Deny protected apps all network access, even through the tunnel.
+lock_mode = false
+# Allow 127.0.0.1 / ::1. Turn off if a local proxy could relay traffic out.
+# Default: true with [tunnel], false with [proxy].
+# allow_loopback = true
+# While the tunnel is up, block DNS (ports 53 and 853) outside it for ALL
+# programs. The Windows DNS service does lookups on behalf of apps, so per-app
+# rules alone do not stop DNS leaks. Protected apps never get direct DNS themselves.
+# Default: true with [tunnel], false with [proxy]. Turning it on with [proxy]
+# cuts DNS for every program except the proxy while the proxy is up.
+# guard_dns = true
+# "release":   on exit, resume frozen apps and remove all rules.
+# "terminate": kill apps the agent launched if the agent exits or crashes.
+#              Unsaved work is lost, but they can never run unprotected.
+on_agent_exit = "release"
+
+# Detect the exit country through the tunnel or proxy, and set the Windows time
+# zone and region to match. The originals are restored on exit, or on the next
+# start after a crash. Remove this section to switch the feature off.
+[geo_sync]
+# A GeoLite2 City or DB-IP City Lite file. Without one, the country and the time zone
+# come from the services below.
+# database = 'C:\ProgramData\argus\city.mmdb'
+# Asked for our public address, only ever through the tunnel or proxy. The first one
+# knows just the country. For countries with several time zones, such as the US, the
+# next ones are asked for the city's.
+ip_echo = [
+    "https://1.1.1.1/cdn-cgi/trace",
+    "https://ipinfo.io/json",
+    "https://get.geojs.io/v1/ip/geo.json",
+    "https://ipwho.is/",
+]
+
+# Your own region. Windows gets it back when protection ends, and the clock on the
+# desktop shows its time. Without this section it is whatever Windows was set to.
+# [home]
+# country = "NL"
+# timezone = "Europe/Amsterdam"
+
+# The language of the dashboard, and what it shows outside its window. The clock and the
+# notices are on by default.
+# [desktop]
+# language = "en"       # "en" or "ru"; the language of Windows if absent
+# clock = true          # your own time on the screen
+# clock_on_top = true   # above all programs; false puts it on the desktop below them
+# clock_size = 100      # percent, 50 to 250
+# clock_place = [990, 990]   # from the left and the top, 0 to 1000; set by dragging
+# notify = true         # a notice once everything fits a new exit region
+# notify_size = 100     # percent, 70 to 180
+
+# Keep apps frozen at any other exit. Remove a rule to accept any value. The service
+# must report what you check: https://1.1.1.1/cdn-cgi/trace only knows the country.
+# [verification]
+# url = "https://example.com/ip.json"
+# expected_country = "NL"
+# expected_asn = 64500
+# interval_secs = 30
+
+[[app]]
+name = "Firefox"
+path = 'C:\Program Files\Mozilla Firefox\firefox.exe'
+args = []
+# Filters match the executable path. Other executables the app starts are added when
+# they are first seen; list them here to cover them from the start.
+helpers = [
+    'C:\Program Files\Mozilla Firefox\updater.exe',
+    'C:\Program Files\Mozilla Firefox\pingsender.exe',
+]
+# Where the app may run: "any" exit of the tunnel (default), only the saved "ips", or
+# any exit in one "country".
+# exit_rule = "ips"
+# allowed_ips = [
+#     { ip = "203.0.113.7", name = "Home server", country = "NL" },
+# ]
+# allowed_country = "NL"
+# At another exit: "freeze" the app (default), or keep it running "offline".
+# on_wrong_exit = "freeze"
+# These override [policy] for this app.
+# lock_mode = true
+# allow_loopback = false
+# on_agent_exit = "terminate"
+
+# Programs whose rules in Windows Defender Firewall move along when an update puts them
+# into a new folder. The dashboard keeps this list. Name either the family of a Store
+# package, or the `folder` that holds one folder per version. `programs` are relative to
+# the folder of the version.
+# [[firewall]]
+# name = "Example"
+# package = "Vendor.Example_8wekyb3d8bbwe"
+# programs = ['app\Example.exe', 'app\resources\worker-svc.exe']
+
+# An app from the Microsoft Store. Its folder changes with every update, so name the
+# app by its AUMID, `PackageFamilyName!AppId` (`Get-StartApps` lists them). `path` is
+# its main program; Argus keeps it in the installed version's folder, and the rules
+# cover every executable in that folder. Those are computed, never written here.
+# Add such an app from the catalog in the dashboard rather than by hand.
+# [[app]]
+# name = "Calculator"
+# path = 'C:\Program Files\WindowsApps\Microsoft.WindowsCalculator_11.2607.0.0_x64__8wekyb3d8bbwe\CalculatorApp.exe'
+# package = "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App"

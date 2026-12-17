@@ -1,0 +1,127 @@
+[package]
+name = "argus"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+description = "Local, account-free per-application network kill switch"
+publish = false
+
+[lib]
+name = "argus"
+path = "src/lib.rs"
+
+[[bin]]
+name = "argus"
+path = "src/main.rs"
+
+[[bin]]
+name = "argus-gui"
+path = "src/bin/argus-gui.rs"
+required-features = ["gui"]
+
+[[example]]
+name = "gui_preview"
+required-features = ["gui"]
+
+[features]
+default = []
+# The dashboard and tray (`argus-gui`). Off by default so that the enforcement core
+# builds without any GUI dependencies.
+gui = ["dep:eframe", "dep:rfd", "dep:tray-icon"]
+# Compiles the .mmdb file named by the ARGUS_GEO_DB environment variable into the
+# binary. Check its license first: GeoLite2 restricts redistribution, and DB-IP
+# Lite requires attribution.
+embed-geo-db = []
+
+[dependencies]
+log = "0.4"
+# Reads GeoLite2 and DB-IP databases. No database is bundled; see `embed-geo-db`.
+maxminddb = "0.34"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+socket2 = { version = "0.6", features = ["all"] }
+thiserror = "2"
+toml = "1"
+toml_edit = "0.25"
+# `glow` (OpenGL) is far smaller than the default wgpu renderer.
+eframe = { version = "0.38", default-features = false, features = ["default_fonts", "glow"], optional = true }
+rfd = { version = "0.18", default-features = false, optional = true }
+# tray-icon re-exports its own muda as `tray_icon::menu`. Use that re-export
+# rather than a separate muda dependency, so the menu types always match.
+tray-icon = { version = "0.28", optional = true }
+# Coordinates to IANA time zone, with its boundary data built in.
+tzf-rs = "2.3"
+# Pinned to 3.6: the connector API used to bind requests to the tunnel is exempt
+# from ureq's semver guarantees.
+ureq = { version = "~3.6", default-features = false, features = ["rustls", "socks-proxy"] }
+
+[target.'cfg(windows)'.dependencies.windows-sys]
+version = "0.101"
+features = [
+    "Win32_Foundation",
+    "Win32_Globalization",
+    "Win32_Graphics_Gdi",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_NetworkManagement_WindowsFilteringPlatform",
+    "Win32_Networking_WinSock",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Console",
+    "Win32_System_Diagnostics_Etw",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Environment",
+    "Win32_System_IO",
+    "Win32_System_JobObjects",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Registry",
+    "Win32_System_Rpc",
+    "Win32_System_SystemInformation",
+    "Win32_System_SystemServices",
+    "Win32_System_Threading",
+    "Win32_System_Time",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+]
+
+# windows-sys has no COM interfaces. Starting Microsoft Store apps needs them, and so
+# does the dashboard, to read the firewall rules and the Start menu.
+[target.'cfg(windows)'.dependencies.windows]
+version = "0.101"
+features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_NetworkManagement_WindowsFirewall",
+    "Win32_Storage_EnhancedStorage",
+    "Win32_Storage_Packaging_Appx",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Ole",
+    "Win32_System_TaskScheduler",
+    "Win32_System_Variant",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_PropertiesSystem",
+]
+
+# rtnetlink and the proc connector are both plain AF_NETLINK sockets, and
+# nftables is driven through `nft -f -`, so nix covers the Linux backend.
+[target.'cfg(target_os = "linux")'.dependencies]
+nix = { version = "0.32", features = ["fs", "net", "process", "sched", "signal", "socket"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+libproc = "0.15"
+nix = { version = "0.32", features = ["event", "process", "signal", "user"] }
+system-configuration = "0.8"
+
+[dev-dependencies]
+# Reference IANA data for checking the Windows zone table.
+jiff = { version = "1", default-features = false, features = ["std", "tzdb-bundle-always"] }
+tempfile = "3"
+
+# The default `panic = "unwind"` is required in every profile: unwinding runs
+# the Drop impls that resume frozen processes. Do not set `panic = "abort"`.
+[profile.release]
+lto = "thin"
+overflow-checks = true
