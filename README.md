@@ -40,6 +40,8 @@ newer version. Both can be switched off.
 - **Rules keep up with updates.** Apps from the Microsoft Store, browsers and programs
   with folders like `app-1.2.3` have a new path after every update. Argus moves the rules
   there by itself and says so in the journal.
+- **The processes of each app.** Click an app on the main page to see what it has started
+  and what those started in turn, each running or frozen. The same rules cover all of them.
 - **A traffic chart**: the whole tunnel together or app by app, for an hour, a day or
   30 days.
 - **A clock and notifications** above all windows: your real time, at the place and in the
@@ -111,7 +113,11 @@ When a new version is out, the main page says so, with a link to what is new and
 checks the sum and lets the new file install itself, as if you had started it: it closes
 the running Argus, replaces it and starts it again. There is no protection for those few
 seconds. Settings and rules stay. If the sum does not match, nothing is changed and the
-error is shown.
+error is shown. While it downloads, a bar shows how much has arrived, the speed and the
+time left.
+
+After an update, the cards of what is new in that version open once by themselves, marked
+“New in Argus <version>”. All cards can be opened again in the settings.
 
 The button is there only in the installed copy with administrator rights; elsewhere a
 “Download” button opens the page of the release. You can always update by hand: download
@@ -153,9 +159,12 @@ cannot replace to gain administrator rights that way.
 
 ### Console programs
 
-“Add an app” → “Console program…”, type the command as you would in a terminal and press
-“Find”. Argus follows it through the wrappers of npm, pnpm, pip, pipx, uv and Scoop to the
-program that really runs, and shows the way.
+“Add an app” → “Console program…”, then choose the command from the list of console
+programs that Argus found in PATH, or type it as you would in a terminal and press
+“Find”. The list shows the programs for Node.js and Python and those installed in your
+own folders; programs of Windows itself are left out. Argus follows the command through
+the wrappers of npm, pnpm, pip, pipx, uv and Scoop to the program that really runs, and
+shows the way.
 
 - A program of its own, such as `claude.exe`, is protected by its path, like any other.
 - A program for **Node.js, Bun, Deno or Python** runs in an interpreter that other scripts
@@ -177,7 +186,8 @@ program that really runs, and shows the way.
 - New processes that a console program starts wait from their first moment until Argus has
   put its rules on them.
 
-`argus resolve <command>` in the console version shows the same way without adding anything.
+`argus resolve <command>` in the console version shows the same way without adding anything,
+and `argus commands` prints the list of console programs found in PATH.
 
 Not covered: starting the original interpreter yourself, as in `node path\to\cli.js`;
 aliases of Microsoft Store apps; programs installed through Volta; interpreters other than
@@ -244,6 +254,8 @@ To look at the window without changing anything in the system:
 ```powershell
 cargo run --features gui --example gui_preview -- config.toml
 ```
+
+With the variable `ARGUS_SHOTS` set to a folder, F12 saves a picture of the window there.
 
 ### GitHub Actions
 

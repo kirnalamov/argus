@@ -83,6 +83,7 @@ src/
   gui/related.rs              the other executables of an app: services, workers, updaters
   gui/draft.rs                connection settings while they are being edited
   gui/views.rs, gui/views/    the pages: overview, apps, firewall, journal, settings
+  gui/views/processes.rs      the tree of an app's processes, opened from the overview
   gui/theme.rs                colors, fonts, controls, flags and app icons
   gui/firewall.rs             Windows Firewall model and the verdict per program
   gui/firewall/com.rs         reads and writes rules through COM, finds policy rules
@@ -242,7 +243,10 @@ exit.
 
 **Child processes** with another executable get the same rules as soon as they are
 seen. They are listed in the dashboard and can be added to `helpers`, which covers
-them from the start. The rules match the executable everywhere, so if an app starts
+them from the start. `AppState.processes` carries every process of an app as last
+surveyed, with the process that started it when that one is in the list too: a parent
+that has ended may have passed its number on, so only parents within the list count.
+Clicking an app on the overview shows them as a tree. The rules match the executable everywhere, so if an app starts
 `powershell.exe`, every PowerShell on the machine is confined until the agent quits.
 
 `ExitLocation` implements `Display` as a status line, for example
@@ -313,7 +317,11 @@ own, so they work while the dashboard is hidden. The clock is above all programs
 with `clock_on_top = false` directly above the desktop, and lets clicks through. From the
 settings it can be dragged and resized; its place is kept as a share of the screen, so it
 survives another resolution. Its letters are dark on a bright background: twice a second
-it reads the pixels of its own rectangle, takes the average brightness and forgets them. A
+it reads the pixels of its own rectangle, takes the average brightness and forgets them.
+A window made while Windows still starts can end up among the usual ones although its
+style says topmost, so twice a second the clock also checks that no visible usual window
+lies above it and puts itself back. When that has not helped four times in a row, the
+window is made anew. A
 change has to be clear and to last for two looks, so a film does not make it flicker. The
 notice appears when the country or time zone of a *verified* exit changes; a new address in
 the same region is not announced. It waits while a program fills the screen. Both can
@@ -357,7 +365,8 @@ administrators can change, so no program of the user can swap it before it runs.
 whose version resource differs from the tag is refused. The download is then started with
 `--install --now`, and installs itself as above; afterwards it deletes itself the same way.
 The attestation of the release is not verified: the sum only proves that the file arrived
-as it was published.
+as it was published. The download is read in pieces of 64 KiB; the dashboard samples the
+count of bytes and shows the average speed of the last three seconds and the time left.
 
 **Finding the tunnel.** With `auto = true`, the adapter is recognized by the start of its
 name or of the description of its driver (`KNOWN_TUNNELS` in `config.rs`). Hardware is never
@@ -365,9 +374,11 @@ chosen. If several are active, the first in the order of that list wins; two equ
 ones are an error, as with a prefix. So with `auto`, a second tunnel can take over when the
 first one is gone. Whoever wants only one gives its name.
 
-**Cards.** Cards tell what Argus can do, and where. They open at the first start, after an
-update that changed them (`CHANGED` in `gui/tips.rs`), and from the settings. Which version
-was seen is kept in `%LOCALAPPDATA%\argus\tips.txt`.
+**Cards.** Cards tell what Argus can do, and where. They open at the first start and from
+the settings. Each topic names the version that last changed it (`Topic::changed` in
+`gui/tips.rs`); after an update, only the topics newer than the version seen open, marked
+as new. A version seen before `ALL_CHANGED` opens all of them. Which version was seen is
+kept in `%LOCALAPPDATA%\argus\tips.txt`.
 
 **One instance.** A second start only
 brings up the window of the first one. The event used for that has to belong to
@@ -436,7 +447,8 @@ the rule is copied and the old one removed later. Rules of Argus are always foll
 others only after a click, and never those of a tunnel client or a policy.
 
 **Working on the looks.** `cargo run --features gui --example gui_preview -- <config>`
-opens the dashboard without enforcing anything.
+opens the dashboard without enforcing anything. With `ARGUS_SHOTS` set to a folder, F12
+saves what egui drew as a PNG there, which works even when other windows cover it.
 
 **Other systems.** The window itself is cross-platform. On Linux the tray needs GTK
 and its event loop, which is not set up yet.
@@ -475,6 +487,13 @@ Python before it; Python then runs the launcher itself as its script. A `python.
 virtual environment leads to the base Python through `pyvenv.cfg`, and the environment is
 kept. A command that leads to a bare interpreter is refused, and so are Store aliases,
 Volta and interpreters that cannot be copied yet.
+
+**Finding them** (`Search::discover`). For the list in the form, every folder of `PATH` is
+read once, except the folders of Windows and Argus's own; of the files of one command the
+one with the earliest extension in `PATHEXT` wins, as in a terminal, and each command
+counts once. A file is kept if it leads to an interpreter, or to a program under the
+user's profile. To stay quick, an executable is opened only if it is smaller than 8 MiB
+and its last 64 KiB hold the marks of an appended archive; others cannot be launchers.
 
 **Copies** (`windows_backend/console.rs`). Node.js, Bun and Deno are single files and are
 copied as they are. Python is copied with the DLLs of its folder into
