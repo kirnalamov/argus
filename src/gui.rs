@@ -89,10 +89,15 @@ impl Start {
     }
 }
 
+/// Receives a picture of the window. Only for previews.
+pub type OnScreenshot = Arc<dyn Fn(&egui::ColorImage) + Send + Sync>;
+
 /// How the window starts.
 #[derive(Default)]
 struct Mode {
     preview: bool,
+    /// F12 takes a picture of the window.
+    screenshot: Option<OnScreenshot>,
     hidden: bool,
     /// Calls `show` whenever Argus is started once more.
     #[cfg(windows)]
@@ -147,9 +152,11 @@ pub fn run_preview(
     backend: Arc<dyn SecurityBackend>,
     file: PathBuf,
     hidden: bool,
+    screenshot: Option<OnScreenshot>,
 ) -> Result<(), String> {
     let mode = Mode {
         preview: true,
+        screenshot,
         hidden,
         ..Mode::default()
     };
@@ -213,6 +220,7 @@ struct Dashboard {
     /// What the user does with the clock and the notices.
     told: Option<Receiver<Told>>,
     desktop_ui: views::DesktopUi,
+    screenshot: Option<OnScreenshot>,
     /// Where the user lives.
     own: Option<Place>,
     protected_since: Option<Instant>,
@@ -244,6 +252,8 @@ struct Dashboard {
     catalog_search: String,
     /// A console program being chosen instead of the catalog.
     console_form: Option<views::ConsoleForm>,
+    /// The app whose processes are shown above the overview.
+    app_processes: Option<String>,
     /// "Country" is selected for an app, but no country yet.
     choosing_country: bool,
     new_ip: Option<views::NewIp>,
@@ -323,6 +333,7 @@ impl Dashboard {
         let mut dashboard = Self::with_controller(controller, tray, wake.clone());
         // Before anything else, so that no change can reach the real firewall.
         dashboard.autostart.is_preview = mode.preview;
+        dashboard.screenshot = mode.screenshot.clone();
         dashboard.updates.may_check = !mode.preview;
         if mode.preview {
             dashboard.loader.simulate_firewall_writes();
@@ -384,6 +395,7 @@ impl Dashboard {
             desktop: None,
             told: None,
             desktop_ui: views::DesktopUi::default(),
+            screenshot: None,
             own: None,
             protected_since: None,
             synced: None,
@@ -405,6 +417,7 @@ impl Dashboard {
             adding: false,
             catalog_search: String::new(),
             console_form: None,
+            app_processes: None,
             choosing_country: false,
             new_ip: None,
             ip_names: HashMap::new(),
@@ -663,6 +676,12 @@ impl Dashboard {
 impl eframe::App for Dashboard {
     /// Also runs while the window is hidden.
     fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        if let Some(screenshot) = &self.screenshot
+            && ctx.input(|input| input.key_pressed(egui::Key::F12))
+        {
+            let screenshot = screenshot.clone();
+            ctx.request_screenshot(move |image| screenshot(&image));
+        }
         while let Some(command) = self.tray.as_ref().and_then(Tray::next_command) {
             let state = self.controller.state();
             self.obey(ctx, command, &state);

@@ -126,6 +126,7 @@ dependencies = [
  "log",
  "maxminddb",
  "nix",
+ "png",
  "rfd",
  "serde",
  "serde_json",

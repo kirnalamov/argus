@@ -123,6 +123,8 @@ system-configuration = "0.8"
 # Reference IANA data for checking the Windows zone table.
 jiff = { version = "1", default-features = false, features = ["std", "tzdb-bundle-always"] }
 tempfile = "3"
+# Pictures of the preview window, for working on the looks. Already used by eframe.
+png = "0.18"
 
 # The default `panic = "unwind"` is required in every profile: unwinding runs
 # the Drop impls that resume frozen processes. Do not set `panic = "abort"`.

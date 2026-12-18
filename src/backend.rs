@@ -205,6 +205,8 @@ pub struct RunningProcess {
     pub image: Option<PathBuf>,
     /// The protected executable it is, or was started by.
     pub app: PathBuf,
+    /// The process that started it, if that one is in the list too.
+    pub parent: Option<ProcessId>,
 }
 
 /// Only hints to look again. They carry no details, because by the time they are

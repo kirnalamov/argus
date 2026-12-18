@@ -97,6 +97,35 @@ pub struct Resolved {
     pub venv: Option<PathBuf>,
 }
 
+/// Programs in interpreters, and executables that the user installed for themselves,
+/// passing over the folders of Windows.
+pub fn discover_with(search: &Search) -> Vec<Discovered> {
+    let under = |folder: Option<std::ffi::OsString>| {
+        folder.map(|folder| {
+            let lower = Path::new(&folder).to_string_lossy().to_lowercase();
+            lower.trim_end_matches('\\').to_owned() + "\\"
+        })
+    };
+    let windows = under(std::env::var_os("SystemRoot"));
+    let home = under(std::env::var_os("USERPROFILE"));
+    let starts = |path: &Path, prefix: &Option<String>| {
+        let lower = path.to_string_lossy().to_lowercase() + "\\";
+        prefix
+            .as_deref()
+            .is_some_and(|prefix| lower.starts_with(prefix))
+    };
+    search.discover(&|folder| starts(folder, &windows), &|program| {
+        starts(program, &home)
+    })
+}
+
+/// A command that [`Search::discover`] found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Discovered {
+    pub command: String,
+    pub resolved: Resolved,
+}
+
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum ResolveError {
     #[error("{}", tf!("there is no command “{}” in PATH", .0))]
@@ -163,6 +192,74 @@ impl Search<'_> {
             return Err(ResolveError::Interpreter(command.to_owned()));
         }
         Ok(resolved)
+    }
+
+    /// The console programs that the commands in PATH lead to: those that run in an
+    /// interpreter, and executables for which `is_users` holds, such as those in the
+    /// folders of the user. Folders for which `is_system` holds are passed over. Each
+    /// command once, as a terminal would find it. Sorted by name.
+    pub fn discover(
+        &self,
+        is_system: &dyn Fn(&Path) -> bool,
+        is_users: &dyn Fn(&Path) -> bool,
+    ) -> Vec<Discovered> {
+        let extensions: Vec<String> = self
+            .extensions
+            .split(';')
+            .map(|e| e.trim().to_lowercase())
+            .filter(|e| e.starts_with('.'))
+            .collect();
+        let mut seen = std::collections::HashSet::new();
+        let mut found = Vec::new();
+        let folders = std::env::split_paths(self.path)
+            .filter(|folder| folder.is_absolute())
+            .filter(|folder| !self.skip.iter().any(|skip| same_folder(skip, folder)));
+        for folder in folders {
+            if is_system(&folder) {
+                continue;
+            }
+            let Ok(entries) = std::fs::read_dir(&folder) else {
+                continue;
+            };
+            // Per command, the file whose extension comes first in PATHEXT, as a
+            // terminal takes it.
+            let mut files: std::collections::BTreeMap<String, (usize, PathBuf)> =
+                std::collections::BTreeMap::new();
+            for entry in entries.flatten() {
+                let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+                    continue;
+                };
+                let Some((stem, extension)) = name.rsplit_once('.') else {
+                    continue;
+                };
+                let extension = format!(".{}", extension.to_lowercase());
+                let Some(rank) = extensions.iter().position(|e| *e == extension) else {
+                    continue;
+                };
+                let file = (rank, entry.path());
+                files
+                    .entry(stem.to_owned())
+                    .and_modify(|best| {
+                        if rank < best.0 {
+                            *best = file.clone();
+                        }
+                    })
+                    .or_insert(file);
+            }
+            for (command, (_, file)) in files {
+                if !is_valid_command(&command) || !seen.insert(command.to_lowercase()) {
+                    continue;
+                }
+                let Ok(resolved) = self.resolve_file(&file) else {
+                    continue;
+                };
+                if resolved.runtime.is_some() || is_users(&resolved.program) {
+                    found.push(Discovered { command, resolved });
+                }
+            }
+        }
+        found.sort_by_key(|found| found.command.to_lowercase());
+        found
     }
 
     /// Like [`resolve`](Self::resolve), for a file chosen by hand.
@@ -267,6 +364,11 @@ impl Search<'_> {
             resolved.chain.insert(0, file.to_owned());
             resolved.args.extend(args);
             return Ok(resolved);
+        }
+        // The launchers of pip and uv are small. Larger programs are not read whole.
+        let size = std::fs::metadata(file).map_or(0, |metadata| metadata.len());
+        if size > MAX_LAUNCHER || !may_be_launcher(file) {
+            return Ok(program(None, None));
         }
         let bytes = std::fs::read(file).map_err(|error| unsupported(&error.to_string()))?;
         if let Some(python) = python_launcher(&bytes) {
@@ -511,6 +613,28 @@ fn scoop_shim(text: &str) -> Option<(PathBuf, Vec<String>)> {
     Some((path.filter(|path| path.is_absolute())?, args))
 }
 
+/// Far more than a launcher of pip or uv with its script, which take some hundred KB.
+const MAX_LAUNCHER: u64 = 8 << 20;
+
+/// Whether the end of the file looks like that of a launcher: the marker of uv, or the
+/// end of a zip archive. Reads only the end.
+fn may_be_launcher(file: &Path) -> bool {
+    use std::io::{Read, Seek, SeekFrom};
+    const TAIL: u64 = 64 << 10;
+    let Ok(mut opened) = std::fs::File::open(file) else {
+        return true;
+    };
+    let size = opened.metadata().map_or(0, |metadata| metadata.len());
+    let mut tail = Vec::new();
+    let read = opened
+        .seek(SeekFrom::Start(size.saturating_sub(TAIL)))
+        .and_then(|_| opened.read_to_end(&mut tail));
+    if read.is_err() {
+        return true;
+    }
+    tail.ends_with(b"UVSC") || find_last(&tail, b"PK\x05\x06").is_some()
+}
+
 /// The Python that a launcher made by pip or uv starts. Both are an executable with
 /// a zip archive appended.
 fn python_launcher(bytes: &[u8]) -> Option<PathBuf> {
@@ -682,6 +806,33 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\node_
     }
 
     #[test]
+    fn the_console_programs_in_path_are_found() {
+        let folder = Folder::new();
+        let npm = folder.path().join("npm");
+        let nodejs = folder.path().join("nodejs");
+        let tools = folder.path().join("tools");
+        let own = folder.path().join("own");
+        folder.file("npm/gemini.cmd", NPM_SHIM);
+        folder.file("npm/gemini.ps1", "");
+        folder.file("npm/readme.txt", "");
+        folder.file("nodejs/node.exe", "MZ");
+        folder.file("tools/git.exe", "MZ");
+        // Hidden behind the first one, as in a terminal.
+        folder.file("tools/gemini.exe", "MZ");
+        let mine = folder.file("own/mytool.exe", "MZ");
+        let (path, skip) = folder.search(&[&npm, &nodejs, &tools, &own]);
+        let found = search(&path, &skip)
+            .discover(&|folder| folder == tools.join("system"), &|program| {
+                program.starts_with(&own)
+            });
+        let commands: Vec<&str> = found.iter().map(|f| f.command.as_str()).collect();
+        // node itself is an interpreter, git is not in a folder of the user.
+        assert_eq!(commands, ["gemini", "mytool"]);
+        assert_eq!(found[0].resolved.runtime, Some(Runtime::Node));
+        assert_eq!(found[1].resolved.program, mine);
+    }
+
+    #[test]
     fn a_node_next_to_the_batch_file_comes_first() {
         let folder = Folder::new();
         let npm = folder.path().join("npm");
@@ -777,7 +928,7 @@ IF EXIST "%NPM_PREFIX_NPM_CLI_JS%" (
         let python = folder.file("venv/Scripts/python.exe", "MZ");
         let mut launcher = b"MZ launcher code".to_vec();
         launcher.extend(format!("#!\"{}\"\r\n", python.display()).as_bytes());
-        launcher.extend(b"PK\x03\x04 archive");
+        launcher.extend(b"PK\x03\x04 archive PK\x05\x06 end of the archive");
         let aider = folder.file("venv/Scripts/aider.exe", launcher);
         let (path, skip) = folder.search(&[&folder.path().join(r"venv\Scripts")]);
         let resolved = search(&path, &skip).resolve("aider").unwrap();

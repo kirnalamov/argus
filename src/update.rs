@@ -4,6 +4,7 @@
 //! the repository, with a User-Agent that names nothing but the version, and can be
 //! switched off in the settings. Installing the download is up to the platform.
 
+use std::io::Read;
 use std::time::Duration;
 
 use serde::Deserialize;
@@ -213,9 +214,45 @@ pub fn check(own: Version) -> Result<Option<Release>, String> {
     parse_release(&String::from_utf8_lossy(&answer), own)
 }
 
+/// Reads the body piece by piece, and tells after each piece how many bytes have come.
+fn get_with_progress(
+    agent: &Agent,
+    url: &str,
+    limit: u64,
+    progress: &dyn Fn(u64),
+) -> Result<Vec<u8>, String> {
+    let mut reply = agent
+        .get(url)
+        .header("Accept", "application/octet-stream")
+        .call()
+        .map_err(|e| e.to_string())?;
+    let mut reader = reply.body_mut().with_config().limit(limit).reader();
+    read_with_progress(&mut reader, limit, progress)
+}
+
+fn read_with_progress(
+    reader: &mut dyn Read,
+    expected: u64,
+    progress: &dyn Fn(u64),
+) -> Result<Vec<u8>, String> {
+    let mut data = Vec::with_capacity(expected.min(MAX_PROGRAM) as usize);
+    let mut piece = vec![0; 64 << 10];
+    loop {
+        match reader.read(&mut piece) {
+            Ok(0) => return Ok(data),
+            Ok(read) => {
+                data.extend_from_slice(&piece[..read]);
+                progress(data.len() as u64);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error.to_string()),
+        }
+    }
+}
+
 /// Downloads the program and checks its SHA-256. Fails rather than return anything
-/// else.
-pub fn download(release: &Release) -> Result<Vec<u8>, String> {
+/// else. `progress` hears how many bytes of the program have come.
+pub fn download(release: &Release, progress: &dyn Fn(u64)) -> Result<Vec<u8>, String> {
     let checksum = get(
         &agent(TIMEOUT),
         &release.checksum.url,
@@ -226,11 +263,11 @@ pub fn download(release: &Release) -> Result<Vec<u8>, String> {
     if size > MAX_PROGRAM {
         return Err(tf!("the download has {size} bytes", size));
     }
-    let program = get(
+    let program = get_with_progress(
         &agent(DOWNLOAD_TIMEOUT),
         &release.program.url,
-        "application/octet-stream",
         release.program.size,
+        progress,
     )?;
     verify(release, &program, &String::from_utf8_lossy(&checksum))?;
     Ok(program)
@@ -388,6 +425,21 @@ mod tests {
         ] {
             assert!(parse_checksum(&wrong).is_err(), "{wrong:?}");
         }
+    }
+
+    #[test]
+    fn the_progress_is_told_piece_by_piece() {
+        let data = vec![7_u8; 200 << 10];
+        let heard = std::cell::RefCell::new(Vec::new());
+        let read = read_with_progress(&mut data.as_slice(), data.len() as u64, &|n| {
+            heard.borrow_mut().push(n);
+        })
+        .unwrap();
+        assert_eq!(read, data);
+        let heard = heard.into_inner();
+        assert!(heard.len() >= 4, "{heard:?}");
+        assert!(heard.windows(2).all(|pair| pair[0] < pair[1]));
+        assert_eq!(heard.last(), Some(&(data.len() as u64)));
     }
 
     #[test]

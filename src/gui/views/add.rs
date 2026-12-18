@@ -1,12 +1,13 @@
 //! The catalog of installed programs, for choosing one to protect.
 
 use std::path::PathBuf;
+use std::sync::mpsc::{self, Receiver};
 
 use eframe::egui::{self, FontId, Rect, RichText, ScrollArea, Ui, pos2, vec2};
 
 use super::{Action, Dashboard, entry, file_name, pick_program};
 use crate::config::{Config, ConsoleApp, ProtectedApp, same_image};
-use crate::console::{Resolved, command_name, is_valid_command};
+use crate::console::{Discovered, Resolved, Search, command_name, is_valid_command};
 use crate::gui::catalog::Program;
 use crate::gui::theme::{self, GREEN, MUTED, TEXT};
 
@@ -19,6 +20,9 @@ pub struct ConsoleForm {
     found: Option<(String, Result<Resolved, String>)>,
     in_terminal: bool,
     error: Option<String>,
+    /// The console programs on this computer, once they have been looked for.
+    programs: Option<Vec<Discovered>>,
+    looking: Option<Receiver<Vec<Discovered>>>,
 }
 
 impl Default for ConsoleForm {
@@ -28,7 +32,31 @@ impl Default for ConsoleForm {
             found: None,
             in_terminal: true,
             error: None,
+            programs: None,
+            looking: None,
         }
+    }
+}
+
+impl ConsoleForm {
+    /// Looks for the programs on a thread of its own: it reads many files.
+    fn list(&mut self, ctx: &egui::Context) -> Option<&[Discovered]> {
+        if self.programs.is_none() && self.looking.is_none() {
+            let (send, answer) = mpsc::channel();
+            self.looking = Some(answer);
+            let ctx = ctx.clone();
+            std::thread::spawn(move || {
+                let _ = send.send(discover());
+                ctx.request_repaint();
+            });
+        }
+        if let Some(answer) = &self.looking
+            && let Ok(programs) = answer.try_recv()
+        {
+            self.looking = None;
+            self.programs = Some(programs);
+        }
+        self.programs.as_deref()
     }
 }
 
@@ -209,7 +237,7 @@ impl Dashboard {
                     "Which console program should be protected?"
                 )));
                 ui.label(theme::muted(t!(
-                    "Type the command that starts it in a terminal. Argus follows it to the program that really runs. A program for Node.js or Python gets a copy of the interpreter of its own, so the rules do not touch other scripts."
+                    "Choose it from the list, or type the command that starts it in a terminal. Argus follows it to the program that really runs. A program for Node.js or Python gets a copy of the interpreter of its own, so the rules do not touch other scripts."
                 )));
             },
             |ui| {
@@ -266,9 +294,73 @@ impl Dashboard {
         if let Some(error) = &form.error {
             ui.label(RichText::new(error).color(theme::RED));
         }
+        let chosen = form
+            .found
+            .as_ref()
+            .is_some_and(|(command, found)| *command == current && found.is_ok());
+        if !chosen {
+            ui.add_space(12.0);
+            if let Some((command, resolved)) = self.console_list(ui, config, &mut form, &current) {
+                form.command = command.clone();
+                form.error = None;
+                form.found = Some((command, Ok(resolved)));
+            }
+        }
         if !close {
             self.console_form = Some(form);
         }
+    }
+
+    /// The programs found on this computer, as tiles. Returns the one clicked.
+    fn console_list(
+        &mut self,
+        ui: &mut Ui,
+        config: &Config,
+        form: &mut ConsoleForm,
+        typed: &str,
+    ) -> Option<(String, Resolved)> {
+        ui.label(RichText::new(t!("Found on this computer")).font(theme::semibold(15.0)));
+        ui.add_space(4.0);
+        let Some(programs) = form.list(ui.ctx()) else {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(t!("Looking for console programs…"));
+            });
+            return None;
+        };
+        let wanted = typed.to_lowercase();
+        let programs: Vec<&Discovered> = programs
+            .iter()
+            .filter(|found| found.command.to_lowercase().contains(&wanted))
+            .collect();
+        if programs.is_empty() {
+            let text =
+                t!("No console programs were found in PATH. Type the command, and press “Find”.");
+            ui.label(RichText::new(text).color(MUTED));
+            return None;
+        }
+        let available = ui.available_width() - 14.0;
+        let gap = 12.0;
+        let columns = ((available + gap) / (TILE.x + gap)).floor().max(1.0);
+        let size = vec2((available + gap) / columns - gap, TILE.y);
+        let columns = columns as usize;
+        ui.spacing_mut().item_spacing = vec2(gap, gap);
+        let mut clicked = None;
+        ScrollArea::vertical()
+            .id_salt("console programs")
+            .auto_shrink(false)
+            .show_rows(ui, size.y, programs.len().div_ceil(columns), |ui, rows| {
+                for row in rows {
+                    ui.horizontal(|ui| {
+                        for found in programs.iter().skip(row * columns).take(columns) {
+                            if console_tile(ui, size, config, found) {
+                                clicked = Some((found.command.clone(), found.resolved.clone()));
+                            }
+                        }
+                    });
+                }
+            });
+        clicked
     }
 
     fn protect_console(
@@ -325,11 +417,8 @@ impl Dashboard {
     }
 }
 
-/// Looks the command up as a terminal of this user would.
-fn resolve(command: &str) -> Result<Resolved, String> {
-    if command.is_empty() {
-        return Err(t!("Type a command first.").into());
-    }
+/// Looks things up as a terminal of this user would.
+fn with_search<T>(work: impl FnOnce(&Search) -> T) -> T {
     let path = std::env::var_os("PATH").unwrap_or_default();
     let extensions = std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into());
     #[cfg(windows)]
@@ -338,12 +427,70 @@ fn resolve(command: &str) -> Result<Resolved, String> {
         .collect();
     #[cfg(not(windows))]
     let skip: Vec<PathBuf> = Vec::new();
-    let search = crate::console::Search {
+    work(&Search {
         path: &path,
         extensions: &extensions,
         skip: &skip,
+    })
+}
+
+fn resolve(command: &str) -> Result<Resolved, String> {
+    if command.is_empty() {
+        return Err(t!("Type a command first.").into());
+    }
+    with_search(|search| search.resolve(command).map_err(|error| error.to_string()))
+}
+
+fn discover() -> Vec<Discovered> {
+    with_search(crate::console::discover_with)
+}
+
+/// Returns whether it was clicked.
+fn console_tile(ui: &mut Ui, size: egui::Vec2, config: &Config, found: &Discovered) -> bool {
+    let command = &found.command;
+    let is_protected = config.apps.iter().any(|app| {
+        app.console
+            .as_ref()
+            .is_some_and(|console| console.command.eq_ignore_ascii_case(command))
+    });
+    let response = entry(ui, size, false, command);
+    let rect = response.rect.shrink2(vec2(16.0, 8.0));
+    let icon = Rect::from_min_size(pos2(rect.left(), rect.center().y - 20.0), vec2(40.0, 40.0));
+    ui.painter().rect_filled(icon, 11, theme::SELECTED);
+    ui.painter().text(
+        icon.center(),
+        egui::Align2::CENTER_CENTER,
+        ">_",
+        FontId::monospace(15.0),
+        GREEN,
+    );
+    let left = icon.right() + 12.0;
+    let middle = rect.center().y;
+    let line = |top: f32| {
+        Rect::from_min_max(
+            pos2(left, middle + top),
+            pos2(rect.right(), middle + top + 20.0),
+        )
     };
-    search.resolve(command).map_err(|error| error.to_string())
+    theme::cell(ui, line(-20.0), command, FontId::monospace(14.0), TEXT);
+    let resolved = &found.resolved;
+    let (text, color) = if is_protected {
+        (t!("Already in the list").to_owned(), GREEN)
+    } else if let Some(runtime) = resolved.runtime {
+        (runtime.name().to_owned(), MUTED)
+    } else {
+        (file_name(&resolved.program), MUTED)
+    };
+    theme::cell(ui, line(0.0), &text, FontId::proportional(12.5), color);
+    let mut hint = resolved.program.display().to_string();
+    for arg in &resolved.args {
+        hint += "\n";
+        hint += arg;
+    }
+    response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(hint)
+        .clicked()
 }
 
 /// Returns whether "Protect" was clicked.
@@ -371,11 +518,14 @@ fn show_resolved(ui: &mut Ui, resolved: &Resolved, in_terminal: &mut bool) -> bo
         )));
     }
     ui.add_space(6.0);
-    theme::switch(
-        ui,
-        in_terminal,
-        t!("Start it with the command in a terminal"),
-    );
+    ui.horizontal(|ui| {
+        let label = t!("Start it with the command in a terminal");
+        let clicked = ui.add(egui::Label::new(label).sense(egui::Sense::click()));
+        if clicked.clicked() {
+            *in_terminal = !*in_terminal;
+        }
+        theme::switch(ui, in_terminal, label);
+    });
     if *in_terminal {
         ui.label(theme::muted(t!(
             "Argus puts its own command first in the PATH of the system. It asks Argus to start the program, and fails while Argus is not running. Other users of this computer get the same command and are refused. Terminals that are already open need to be opened again."

@@ -5,6 +5,7 @@ mod apps;
 mod countries;
 mod firewall;
 mod overview;
+mod processes;
 mod settings;
 mod update;
 mod usage;
@@ -289,6 +290,7 @@ impl Dashboard {
                 };
                 self.head.turn(&ctx, look);
                 self.show_tips(&ctx);
+                self.show_app_processes(&ctx, &state);
             }
         }
     }

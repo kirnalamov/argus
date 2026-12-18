@@ -46,6 +46,7 @@ impl World {
             pid,
             image: Some(image.to_owned()),
             app: app_path(),
+            parent: None,
         });
     }
 }
@@ -675,6 +676,7 @@ fn two_apps(rules: &str) -> (Rig, PathBuf) {
         pid: 30,
         image: Some(second.clone()),
         app: second.clone(),
+        parent: None,
     });
     let config = reload_rules(&mut rig, rules);
     assert_eq!(config.apps.len(), 2);
@@ -812,6 +814,7 @@ fn a_program_started_by_two_apps_gets_the_stricter_rules() {
         pid: 41,
         image: Some(child.clone()),
         app: second,
+        parent: None,
     });
     rig.settle();
     assert!(!online(&rig));

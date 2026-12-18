@@ -495,6 +495,7 @@ mod tests {
             access: Access::Open,
             waiting: false,
             found: Vec::new(),
+            processes: Vec::new(),
         }
     }
 

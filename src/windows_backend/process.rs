@@ -283,6 +283,7 @@ impl ProcessControl {
                     pid,
                     image: Some(image),
                     app: (*app).clone(),
+                    parent: None,
                 });
             }
         }
@@ -293,6 +294,7 @@ impl ProcessControl {
                     pid,
                     image: image_of(pid).ok().flatten(),
                     app: app.to_owned(),
+                    parent: None,
                 });
             }
         };
@@ -306,6 +308,16 @@ impl ProcessControl {
             for pid in job_members(&launched.job)? {
                 add(&mut found, pid, &launched.program);
             }
+        }
+        // Only between processes of the list, which are related anyway: a number of a
+        // parent that has ended may have been given to another process since.
+        let listed: HashSet<ProcessId> = found.iter().map(|p| p.pid).collect();
+        for process in &mut found {
+            process.parent = processes
+                .iter()
+                .find(|(pid, _)| *pid == process.pid)
+                .map(|&(_, parent)| parent)
+                .filter(|parent| *parent != process.pid && listed.contains(parent));
         }
         Ok(found)
     }

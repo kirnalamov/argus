@@ -1,5 +1,6 @@
 //! Cards that tell what Argus can do, and where. They lie one after the other in the same
-//! place: at the first start, after an update that changed them, and from the settings.
+//! place: all of them at the first start and from the settings, and after an update only
+//! those that are new since the cards were last seen.
 
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -17,8 +18,8 @@ use super::{Tab, head, views};
 
 type Version = [u16; 3];
 
-/// The version that last changed the cards. Whoever saw older ones sees them again.
-const CHANGED: Version = [0, 2, 0];
+/// Whoever saw only cards older than this sees all of them again.
+const ALL_CHANGED: Version = [0, 2, 0];
 
 const SIZE: Vec2 = vec2(720.0, 500.0);
 const PICTURE: f32 = 236.0;
@@ -29,6 +30,7 @@ enum Topic {
     Argus,
     Tunnel,
     Programs,
+    Console,
     Exits,
     Power,
     CutOff,
@@ -38,10 +40,11 @@ enum Topic {
     Update,
 }
 
-const TOPICS: [Topic; 10] = [
+const TOPICS: [Topic; 11] = [
     Topic::Argus,
     Topic::Tunnel,
     Topic::Programs,
+    Topic::Console,
     Topic::Exits,
     Topic::Power,
     Topic::CutOff,
@@ -52,11 +55,21 @@ const TOPICS: [Topic; 10] = [
 ];
 
 impl Topic {
+    /// The version that added the card, or last changed what it tells.
+    fn changed(self) -> Version {
+        match self {
+            Self::Console => [0, 3, 0],
+            Self::Update => [0, 2, 2],
+            _ => ALL_CHANGED,
+        }
+    }
+
     fn title(self) -> &'static str {
         match self {
             Self::Argus => t!("What you can do in Argus"),
             Self::Tunnel => t!("Choose the tunnel"),
             Self::Programs => t!("Protect any program"),
+            Self::Console => t!("Protect console programs"),
             Self::Exits => t!("Allow only certain IPs or a country"),
             Self::Power => t!("Switch protection with one button"),
             Self::CutOff => t!("Cut off the network for all"),
@@ -78,6 +91,9 @@ impl Topic {
             Self::Programs => t!(
                 "Choose it from the list or point to its file. Without the tunnel it freezes, and it goes on once the tunnel is back."
             ),
+            Self::Console => t!(
+                "Commands such as npm, pip or gemini get their own copy of the interpreter. Typed in a terminal, they start only under the protection of Argus."
+            ),
             Self::Exits => t!(
                 "The program works only with the addresses you saved, or only from one country. With any other exit it freezes."
             ),
@@ -97,7 +113,7 @@ impl Topic {
                 "The chart covers an hour, a day or 30 days: everything together, or app by app."
             ),
             Self::Update => t!(
-                "Start a new Argus.exe, and it replaces the old one. Settings stay. You can remove Argus like any other program."
+                "Argus tells you when a new version is out, and installs it with one button. Settings stay. You can remove Argus like any other program."
             ),
         }
     }
@@ -108,6 +124,7 @@ impl Topic {
             Self::Argus => return None,
             Self::Tunnel => ([t!("Settings"), t!("Connection")], Tab::Settings),
             Self::Programs => ([t!("Apps"), t!("Add an app")], Tab::Apps),
+            Self::Console => ([t!("Add an app"), t!("Console program…")], Tab::Apps),
             Self::Exits => ([t!("Apps"), t!("Which IP it works with")], Tab::Apps),
             Self::Power => ([t!("Overview"), t!("the round button")], Tab::Overview),
             Self::CutOff => (
@@ -117,10 +134,7 @@ impl Topic {
             Self::Clock => ([t!("Settings"), t!("Your usual region")], Tab::Settings),
             Self::Firewall => ([t!("Firewall"), t!("Create a rule")], Tab::Firewall),
             Self::Traffic => ([t!("Overview"), t!("Traffic")], Tab::Overview),
-            Self::Update => {
-                let way = [t!("Windows settings"), t!("Installed apps")];
-                return Some((way.join(" → "), None));
-            }
+            Self::Update => ([t!("Settings"), t!("Updates")], Tab::Settings),
         };
         Some((way.join(" → "), Some(tab)))
     }
@@ -145,6 +159,10 @@ enum Step {
 pub struct Tips {
     /// The number of the card, and since when it is shown.
     shown: Option<(usize, Instant)>,
+    /// The cards that are shown, in order.
+    topics: Vec<Topic>,
+    /// Only what is new after an update.
+    news: bool,
     /// Remembers the last version whose cards were seen.
     file: Option<PathBuf>,
 }
@@ -155,19 +173,38 @@ fn version(text: &str) -> Option<Version> {
 }
 
 impl Tips {
-    /// Opens the cards unless they have been seen.
+    /// Opens the cards unless they have been seen, or only the new ones.
     pub fn new(file: Option<PathBuf>) -> Self {
         let seen = file
             .as_deref()
             .and_then(|file| version(&std::fs::read_to_string(file).ok()?));
-        let mut tips = Self { shown: None, file };
-        if seen.is_none_or(|seen| seen < CHANGED) {
-            tips.open();
+        let mut tips = Self {
+            file,
+            ..Self::default()
+        };
+        match seen {
+            Some(seen) if seen >= ALL_CHANGED => {
+                let new: Vec<Topic> = TOPICS
+                    .into_iter()
+                    .filter(|topic| topic.changed() > seen)
+                    .collect();
+                if !new.is_empty() {
+                    tips.show_topics(new, true);
+                }
+            }
+            _ => tips.open(),
         }
         tips
     }
 
+    /// All the cards.
     pub fn open(&mut self) {
+        self.show_topics(TOPICS.to_vec(), false);
+    }
+
+    fn show_topics(&mut self, topics: Vec<Topic>, news: bool) {
+        self.topics = topics;
+        self.news = news;
         self.shown = Some((0, Instant::now()));
     }
 
@@ -198,8 +235,10 @@ impl Tips {
         let modal = Modal::new(Id::unique("tips"))
             .backdrop_color(Color32::from_black_alpha(170))
             .frame(frame);
-        let step = modal.show(ctx, |ui| card(ui, pictures, number, appeared));
-        let last = TOPICS.len() - 1;
+        let topics = &self.topics;
+        let news = self.news;
+        let step = modal.show(ctx, |ui| card(ui, pictures, topics, news, number, appeared));
+        let last = self.topics.len().saturating_sub(1);
         let number = match step.inner.or_else(|| keys(ctx))? {
             Step::Next if number == last => {
                 self.close();
@@ -237,8 +276,15 @@ fn keys(ctx: &Context) -> Option<Step> {
 }
 
 /// Everything has a fixed place, so that nothing moves from card to card.
-fn card(ui: &mut Ui, pictures: &mut Pictures, number: usize, appeared: f32) -> Option<Step> {
-    let topic = TOPICS[number];
+fn card(
+    ui: &mut Ui,
+    pictures: &mut Pictures,
+    topics: &[Topic],
+    news: bool,
+    number: usize,
+    appeared: f32,
+) -> Option<Step> {
+    let topic = topics[number];
     let (rect, _) = ui.allocate_exact_size(SIZE, Sense::hover());
     let mut step = None;
 
@@ -253,6 +299,22 @@ fn card(ui: &mut Ui, pictures: &mut Pictures, number: usize, appeared: f32) -> O
     let mut painter = ui.painter().with_clip_rect(stage);
     painter.multiply_opacity(appeared);
     draw(&painter, pictures, stage, topic);
+    if news {
+        let version = env!("CARGO_PKG_VERSION");
+        let text = tf!("New in Argus {version}", version);
+        let font = theme::semibold(13.0);
+        let width = painter
+            .layout_no_wrap(text.clone(), font.clone(), GREEN)
+            .size()
+            .x;
+        let badge = Rect::from_min_size(
+            stage.min + vec2(SIDE - 12.0, 20.0),
+            vec2(width + 24.0, 28.0),
+        );
+        let fill = GREEN.gamma_multiply(0.16);
+        painter.rect(badge, 14, fill, Stroke::new(1.0, GREEN), StrokeKind::Inside);
+        painter.text(badge.center(), Align2::CENTER_CENTER, text, font, GREEN);
+    }
     let edge = [stage.left_bottom(), stage.right_bottom()];
     ui.painter().line_segment(edge, Stroke::new(1.0, LINE));
 
@@ -285,10 +347,12 @@ fn card(ui: &mut Ui, pictures: &mut Pictures, number: usize, appeared: f32) -> O
     }
 
     let row = line(SIZE.y - 24.0 - 44.0, 44.0);
-    if let Some(number) = dots(ui, row, number) {
+    if topics.len() > 1
+        && let Some(number) = dots(ui, row, topics.len(), number)
+    {
         step = Some(Step::To(number));
     }
-    let is_last = number + 1 == TOPICS.len();
+    let is_last = number + 1 == topics.len();
     let next = if is_last { t!("Done") } else { t!("Next") };
     let button = Rect::from_min_size(pos2(row.right() - 128.0, row.top()), vec2(128.0, 44.0));
     if ui.put(button, theme::primary(next)).clicked() {
@@ -325,10 +389,10 @@ fn card(ui: &mut Ui, pictures: &mut Pictures, number: usize, appeared: f32) -> O
 }
 
 /// Returns the one that was clicked.
-fn dots(ui: &Ui, row: Rect, current: usize) -> Option<usize> {
+fn dots(ui: &Ui, row: Rect, count: usize, current: usize) -> Option<usize> {
     const STEP: f32 = 16.0;
     let mut clicked = None;
-    for number in 0..TOPICS.len() {
+    for number in 0..count {
         let center = pos2(row.left() + 4.0 + number as f32 * STEP, row.center().y);
         let place = Rect::from_center_size(center, vec2(STEP, 24.0));
         let dot = ui.interact(place, ui.scope_id().with(number), Sense::click());
@@ -422,6 +486,24 @@ fn draw(painter: &Painter, pictures: &mut Pictures, stage: Rect, topic: Topic) {
             }
             let ends = [rect.left_center(), rect.right_center()];
             painter.line_segment(ends, Stroke::new(1.0, LINE));
+        }
+        Topic::Console => {
+            light(GREEN);
+            let rect = centered(stage, 400.0, 150.0);
+            panel(painter, rect);
+            let left = rect.left() + 24.0;
+            let line = |row: f32| pos2(left, rect.top() + 34.0 + row * 28.0);
+            let mono = |size: f32| FontId::monospace(size);
+            let prompt = "PS C:\\code> ";
+            let anchor = Align2::LEFT_CENTER;
+            let typed = painter.text(line(0.0), anchor, prompt, mono(14.0), MUTED);
+            painter.text(typed.right_center(), anchor, "gemini", mono(14.0), TEXT);
+            let started = t!("started under the protection of Argus");
+            let at = line(1.0);
+            painter.circle_filled(at + vec2(4.0, 0.0), 4.5, GREEN);
+            painter.text(at + vec2(18.0, 0.0), anchor, started, mono(13.0), GREEN);
+            let copy = r"C:\ProgramData\argus\console\gemini\node.exe";
+            painter.text(line(2.5), anchor, copy, mono(12.0), MUTED);
         }
         Topic::Exits => {
             light(GREEN);
@@ -613,9 +695,27 @@ mod tests {
         assert!(again.shown.is_some());
 
         std::fs::write(&file, "0.1.9\n").unwrap();
-        assert!(start().shown.is_some());
+        let old = start();
+        assert!(old.shown.is_some() && !old.news && old.topics.len() == TOPICS.len());
         std::fs::write(&file, "99.0.0").unwrap();
         assert!(start().shown.is_none());
+    }
+
+    #[test]
+    fn after_an_update_only_the_new_cards_open() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join(FILE);
+        std::fs::write(&file, "0.2.1").unwrap();
+        let mut tips = Tips::new(Some(file.clone()));
+        assert!(tips.news);
+        assert_eq!(tips.topics, [Topic::Console, Topic::Update]);
+        std::fs::write(&file, "0.2.2").unwrap();
+        assert_eq!(Tips::new(Some(file.clone())).topics, [Topic::Console]);
+        // From the settings, all of them.
+        tips.open();
+        assert!(!tips.news && tips.topics.len() == TOPICS.len());
+        tips.close();
+        assert!(Tips::new(Some(file)).shown.is_none());
     }
 
     #[test]
@@ -623,6 +723,7 @@ mod tests {
         assert!(version("0.10.0") > version("0.9.12\r\n"));
         assert_eq!(version("0.1"), None);
         assert_eq!(version("x.1.2"), None);
-        assert!(version(env!("CARGO_PKG_VERSION")).unwrap() >= CHANGED);
+        let own = version(env!("CARGO_PKG_VERSION")).unwrap();
+        assert!(TOPICS.iter().all(|topic| topic.changed() <= own));
     }
 }

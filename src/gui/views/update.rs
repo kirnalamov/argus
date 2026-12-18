@@ -6,7 +6,7 @@ use eframe::egui::{self, RichText, Ui};
 use super::{Action, Dashboard, sentence};
 use crate::config::Config;
 use crate::gui::theme::{self, GREEN, RED, SOFT};
-use crate::gui::updates::Checked;
+use crate::gui::updates::{Checked, Progress};
 use crate::update::written;
 
 /// What the user clicked in the offer.
@@ -15,6 +15,28 @@ struct Clicked {
     install: bool,
     later: bool,
     page: bool,
+}
+
+/// Such as “12.4 of 23.0 MB · 3.1 MB/s · 4 s left”.
+fn describe(progress: &Progress) -> String {
+    let megabytes = |bytes: u64| format!("{:.1}", bytes as f64 / 1_000_000.0);
+    let (done, total) = (megabytes(progress.received), megabytes(progress.total));
+    let mut text = tf!("{done} of {total} MB", done, total);
+    if let Some(speed) = progress.speed.filter(|_| !progress.is_complete()) {
+        let speed = format!("{:.1}", speed / 1_000_000.0);
+        text += " · ";
+        text += &tf!("{speed} MB/s", speed);
+        if let Some(seconds) = progress.left() {
+            text += " · ";
+            text += &if seconds < 90 {
+                tf!("{seconds} s left", seconds)
+            } else {
+                let minutes = seconds.div_ceil(60);
+                tf!("{minutes} min left", minutes)
+            };
+        }
+    }
+    text
 }
 
 impl Dashboard {
@@ -29,6 +51,7 @@ impl Dashboard {
         }
         let error = updates.error.clone();
         let launched = updates.launched;
+        let progress = updates.progress();
         let version = written(found.release.version);
         let own = env!("CARGO_PKG_VERSION");
         let mut clicked = Clicked::default();
@@ -58,9 +81,21 @@ impl Dashboard {
                     clicked
                 },
             );
+            if let Some(progress) = progress.filter(|_| !launched) {
+                ui.add_space(4.0);
+                let bar = egui::ProgressBar::new(progress.share())
+                    .desired_height(8.0)
+                    .fill(GREEN)
+                    .corner_radius(4);
+                ui.add(bar);
+                ui.label(theme::muted(describe(&progress)));
+            }
             let note = match (launched, installing, found.can_install) {
                 (true, _, _) => t!("The new version is installing itself. Argus will start again."),
-                (_, true, _) => t!("Downloading the update and checking its checksum…"),
+                (_, true, _) if progress.is_some_and(|p| p.is_complete()) => {
+                    t!("Checking the checksum and the version…")
+                }
+                (_, true, _) => t!("Downloading the update…"),
                 (_, _, true) => t!(
                     "Argus closes for a few seconds and starts again. Meanwhile the apps are not protected."
                 ),

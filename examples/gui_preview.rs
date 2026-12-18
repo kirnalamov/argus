@@ -86,14 +86,18 @@ impl SecurityBackend for Preview {
         Ok(app
             .into_iter()
             .flat_map(|app| {
-                let process = |pid, image: PathBuf| RunningProcess {
+                let process = |pid, parent, image: PathBuf| RunningProcess {
                     pid,
                     image: Some(image),
                     app: app.clone(),
+                    parent,
                 };
+                let helper = app.with_file_name("crashpad_handler.exe");
                 [
-                    process(1, app.clone()),
-                    process(2, r"C:\Windows\System32\cmd.exe".into()),
+                    process(1, None, app.clone()),
+                    process(2, Some(1), r"C:\Windows\System32\cmd.exe".into()),
+                    process(3, Some(2), r"C:\Windows\System32\conhost.exe".into()),
+                    process(4, Some(1), helper),
                 ]
             })
             .collect())
@@ -137,5 +141,27 @@ fn main() {
         filters: Mutex::default(),
         frozen: Mutex::default(),
     });
-    argus::gui::run_preview(backend, file, start.hidden).unwrap();
+    // With ARGUS_SHOTS set to a folder, F12 saves a picture of the window there.
+    let screenshot = std::env::var_os("ARGUS_SHOTS").map(|folder| {
+        let folder = PathBuf::from(folder);
+        let count = std::sync::atomic::AtomicUsize::new(0);
+        let save: argus::gui::OnScreenshot = Arc::new(move |image| {
+            let number = count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let file = folder.join(format!("shot-{number}.png"));
+            let [width, height] = image.resolution();
+            let writer = std::io::BufWriter::new(std::fs::File::create(&file).unwrap());
+            let mut encoder = png::Encoder::new(writer, width as u32, height as u32);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_depth(png::BitDepth::Eight);
+            let pixels: Vec<u8> = image.pixels().iter().flat_map(|c| c.to_array()).collect();
+            encoder
+                .write_header()
+                .unwrap()
+                .write_image_data(&pixels)
+                .unwrap();
+            eprintln!("saved {}", file.display());
+        });
+        save
+    });
+    argus::gui::run_preview(backend, file, start.hidden, screenshot).unwrap();
 }

@@ -20,6 +20,7 @@ fn main() -> ExitCode {
         ["exit", path] => exit(Path::new(path)),
         ["run", path, ref apps @ ..] => run(Path::new(path), apps),
         ["resolve", command] => resolve(command),
+        ["commands"] => commands(),
         _ => {
             eprintln!(
                 "{}",
@@ -41,6 +42,10 @@ fn main() -> ExitCode {
                 "{}",
                 argus::t!("argus resolve <command>     show which program a terminal command runs")
             );
+            eprintln!(
+                "{}",
+                argus::t!("argus commands              list the console programs in PATH")
+            );
             return ExitCode::from(2);
         }
     };
@@ -54,8 +59,8 @@ fn main() -> ExitCode {
     }
 }
 
-/// Follows a command of the terminal to the program that really runs.
-fn resolve(command: &str) -> Result<bool, Box<dyn std::error::Error>> {
+/// Looks things up as a terminal would.
+fn with_search<T>(work: impl FnOnce(&argus::console::Search) -> T) -> T {
     let path = std::env::var_os("PATH").unwrap_or_default();
     let extensions = std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into());
     #[cfg(windows)]
@@ -64,12 +69,29 @@ fn resolve(command: &str) -> Result<bool, Box<dyn std::error::Error>> {
         .collect();
     #[cfg(not(windows))]
     let skip = Vec::new();
-    let search = argus::console::Search {
+    work(&argus::console::Search {
         path: &path,
         extensions: &extensions,
         skip: &skip,
-    };
-    let resolved = search.resolve(command)?;
+    })
+}
+
+/// The console programs that could be protected.
+fn commands() -> Result<bool, Box<dyn std::error::Error>> {
+    for found in with_search(argus::console::discover_with) {
+        let kind = match found.resolved.runtime {
+            Some(runtime) => runtime.name().to_owned(),
+            None => argus::t!("program").to_owned(),
+        };
+        let program = found.resolved.program.display();
+        println!("{:<20} {kind:<8} {program}", found.command);
+    }
+    Ok(true)
+}
+
+/// Follows a command of the terminal to the program that really runs.
+fn resolve(command: &str) -> Result<bool, Box<dyn std::error::Error>> {
+    let resolved = with_search(|search| search.resolve(command))?;
     for file in &resolved.chain {
         println!("  {}", file.display());
     }

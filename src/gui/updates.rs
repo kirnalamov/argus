@@ -1,6 +1,9 @@
 //! Whether a newer Argus has been released, and its installation. Both talk to GitHub,
 //! so they happen on threads of their own.
 
+use std::collections::VecDeque;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
@@ -10,6 +13,50 @@ use crate::update::{self, Release};
 const FIRST: Duration = Duration::from_secs(20);
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 const AFTER_FAILURE: Duration = Duration::from_secs(60 * 60);
+/// The speed is the average over this long, so that it does not jump.
+const SPEED_WINDOW: Duration = Duration::from_secs(3);
+/// The window is drawn again at most this often while the download goes on.
+const REDRAW: Duration = Duration::from_millis(100);
+
+/// The bytes that have come. Written by the thread of the download.
+#[derive(Debug, Default)]
+pub struct Received(AtomicU64);
+
+/// How far the download is, for the window.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Progress {
+    pub received: u64,
+    pub total: u64,
+    /// Bytes per second, once there is enough to tell.
+    pub speed: Option<f64>,
+}
+
+impl Progress {
+    pub fn share(&self) -> f32 {
+        if self.total == 0 {
+            0.0
+        } else {
+            (self.received as f64 / self.total as f64).clamp(0.0, 1.0) as f32
+        }
+    }
+
+    pub fn is_complete(&self) -> bool {
+        self.total > 0 && self.received >= self.total
+    }
+
+    /// Seconds still to wait at this speed.
+    pub fn left(&self) -> Option<u64> {
+        let speed = self.speed.filter(|speed| *speed > 0.0)?;
+        Some((self.total.saturating_sub(self.received) as f64 / speed).ceil() as u64)
+    }
+}
+
+/// Bytes per second over the last samples.
+fn speed(samples: &VecDeque<(Instant, u64)>) -> Option<f64> {
+    let (first, last) = (samples.front()?, samples.back()?);
+    let seconds = last.0.duration_since(first.0).as_secs_f64();
+    (seconds >= 0.5).then(|| last.1.saturating_sub(first.1) as f64 / seconds)
+}
 
 /// A newer version.
 #[derive(Debug, Clone)]
@@ -38,6 +85,9 @@ pub struct UpdateUi {
     /// The offer is hidden until the next start.
     pub later: bool,
     installing: Option<Receiver<Result<(), String>>>,
+    received: Option<Arc<Received>>,
+    /// When how much had come, for the speed.
+    samples: VecDeque<(Instant, u64)>,
     /// The new version has started to install itself, and will close this one.
     pub launched: bool,
     pub error: Option<String>,
@@ -52,8 +102,39 @@ impl UpdateUi {
         self.installing.is_some() || self.launched
     }
 
+    /// While the update downloads.
+    pub fn progress(&self) -> Option<Progress> {
+        let received = self.received.as_ref()?;
+        let total = self.found.as_ref()?.release.program.size;
+        Some(Progress {
+            received: received.0.load(Ordering::Relaxed),
+            total,
+            speed: speed(&self.samples),
+        })
+    }
+
+    fn sample(&mut self) {
+        let Some(received) = &self.received else {
+            return;
+        };
+        let now = Instant::now();
+        let bytes = received.0.load(Ordering::Relaxed);
+        if self.samples.back().is_none_or(|last| last.1 != bytes) {
+            self.samples.push_back((now, bytes));
+        }
+        while self
+            .samples
+            .front()
+            .is_some_and(|first| now.duration_since(first.0) > SPEED_WINDOW)
+            && self.samples.len() > 2
+        {
+            self.samples.pop_front();
+        }
+    }
+
     /// Takes the answers, and asks again when it is time. Runs with every frame.
     pub fn update(&mut self, enabled: bool, wake: impl Fn() + Send + 'static) {
+        self.sample();
         self.receive(enabled);
         if !enabled {
             // Switched on again, it checks soon.
@@ -124,6 +205,8 @@ impl UpdateUi {
                 Ok(result) => result,
             };
             self.installing = None;
+            self.received = None;
+            self.samples.clear();
             match result {
                 Ok(()) => self.launched = true,
                 Err(error) => {
@@ -146,8 +229,21 @@ impl UpdateUi {
         self.error = None;
         let (send, answer) = mpsc::channel();
         self.installing = Some(answer);
+        let received = Arc::new(Received::default());
+        self.received = Some(received.clone());
+        self.samples.clear();
+        self.samples.push_back((Instant::now(), 0));
         std::thread::spawn(move || {
-            let _ = send.send(platform::install(&found.release));
+            let drawn = std::cell::Cell::new(Instant::now());
+            let progress = |bytes: u64| {
+                received.0.store(bytes, Ordering::Relaxed);
+                if drawn.get().elapsed() >= REDRAW {
+                    drawn.set(Instant::now());
+                    wake();
+                }
+            };
+            let result = platform::install(&found.release, &progress);
+            let _ = send.send(result);
             wake();
         });
     }
@@ -167,8 +263,8 @@ mod platform {
         is_installed && system::is_elevated().unwrap_or(false)
     }
 
-    pub fn install(release: &Release) -> Result<(), String> {
-        let program = update::download(release)?;
+    pub fn install(release: &Release, progress: &dyn Fn(u64)) -> Result<(), String> {
+        let program = update::download(release, progress)?;
         let version = update::written(release.version);
         log::info!(
             "{}",
@@ -195,7 +291,7 @@ mod platform {
         false
     }
 
-    pub fn install(_: &Release) -> Result<(), String> {
+    pub fn install(_: &Release, _: &dyn Fn(u64)) -> Result<(), String> {
         Err(t!("updates are installed only on Windows so far").into())
     }
 }
@@ -216,6 +312,26 @@ mod tests {
         ui.update(false, || {});
         assert!(!ui.is_checking());
         assert!(ui.next.is_none());
+    }
+
+    #[test]
+    fn the_speed_is_an_average() {
+        let start = Instant::now();
+        let at = |ms: u64, bytes: u64| (start + Duration::from_millis(ms), bytes);
+        let mut samples = VecDeque::from([at(0, 0)]);
+        assert_eq!(speed(&samples), None);
+        samples.push_back(at(200, 100_000));
+        assert_eq!(speed(&samples), None, "too soon to tell");
+        samples.push_back(at(2000, 4_000_000));
+        assert_eq!(speed(&samples), Some(2_000_000.0));
+        let progress = Progress {
+            received: 4_000_000,
+            total: 10_000_000,
+            speed: speed(&samples),
+        };
+        assert_eq!(progress.left(), Some(3));
+        assert!((progress.share() - 0.4).abs() < 1e-6);
+        assert!(!progress.is_complete());
     }
 
     #[test]

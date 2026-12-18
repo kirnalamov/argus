@@ -712,8 +712,7 @@ impl Dashboard {
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
                 .on_hover_text(format!("{}: {text}", app.name));
             if response.clicked() {
-                self.tab = Tab::Apps;
-                self.select(&app.name);
+                self.app_processes = Some(app.name.clone());
             }
         }
     }

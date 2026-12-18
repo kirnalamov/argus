@@ -121,6 +121,19 @@ pub struct AppState {
     /// Executables the app started that are not in its `helpers`. They get the same
     /// packet filters for as long as the agent runs.
     pub found: Vec<PathBuf>,
+    /// Its processes and those they started, as last seen.
+    pub processes: Vec<AppProcess>,
+}
+
+/// A process of an app.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppProcess {
+    pub pid: ProcessId,
+    /// The process of the list that started it.
+    pub parent: Option<ProcessId>,
+    /// `None` if Windows does not let Argus see it.
+    pub image: Option<PathBuf>,
+    pub frozen: bool,
 }
 
 /// What the user interface shows.
@@ -1391,6 +1404,17 @@ impl Supervisor {
             .iter()
             .map(|app| {
                 let owns = |image: &Path| app.images().any(|i| i == image);
+                let processes: Vec<AppProcess> = self
+                    .processes
+                    .iter()
+                    .filter(|p| owns(&p.app))
+                    .map(|p| AppProcess {
+                        pid: p.pid,
+                        parent: p.parent,
+                        image: p.image.clone(),
+                        frozen: self.frozen.contains(&p.pid),
+                    })
+                    .collect();
                 let mut running = self.processes.iter().filter(|p| owns(&p.app)).peekable();
                 let run = if running.peek().is_none() {
                     AppRun::Stopped
@@ -1414,6 +1438,7 @@ impl Supervisor {
                             requests.any(|request| request.command == console.command)
                         }),
                     found: found.map(|(image, _)| image.clone()).collect(),
+                    processes,
                 }
             })
             .collect()

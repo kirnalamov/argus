@@ -400,6 +400,8 @@ pub(super) mod windows {
         let mut showing: Option<Showing> = None;
         let mut looked_at: Option<Instant> = None;
         let mut known = Wishes::default();
+        // How many times in a row the clock was found below other windows.
+        let mut lost_top = 0;
         // The size of the notice that is shown.
         let mut notice_scale = 1.0;
 
@@ -493,8 +495,17 @@ pub(super) mod windows {
                     }
                     if layer == Layer::Desktop {
                         window.lie_on_desktop();
+                    } else if window.stay_on_top() {
+                        lost_top += 1;
                     } else {
-                        window.stay_on_top();
+                        lost_top = 0;
+                    }
+                    // Putting it back did not help: a new window, as a switch of the
+                    // layer makes one.
+                    if lost_top >= 4 {
+                        lost_top = 0;
+                        clock_window = None;
+                        clock_shown = None;
                     }
                 } else {
                     MOVING.set(null_mut());
@@ -842,15 +853,36 @@ pub(super) mod windows {
             }
         }
 
-        /// Other programs can take that place away.
-        fn stay_on_top(&self) {
+        /// Other programs can take that place away. A window made while Windows still
+        /// starts can also end up among the usual ones, with its style still saying
+        /// otherwise: then a usual window lies above it.
+        /// Returns whether it had to be put back.
+        fn stay_on_top(&self) -> bool {
             let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW;
-            // SAFETY: a window of this thread.
+            // SAFETY: handles of windows may be stale, and then these calls just fail.
             unsafe {
-                let style = GetWindowLongPtrW(self.window, GWL_EXSTYLE) as u32;
-                if style & WS_EX_TOPMOST == 0 || IsWindowVisible(self.window) == 0 {
+                let is_topmost = |window: HWND| {
+                    GetWindowLongPtrW(window, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST != 0
+                };
+                // Windows above all others come first, so only those may be above it.
+                let mut is_covered = false;
+                let mut above = GetWindow(self.window, GW_HWNDPREV);
+                for _ in 0..512 {
+                    if above.is_null() {
+                        break;
+                    }
+                    if !is_topmost(above) && IsWindowVisible(above) != 0 {
+                        is_covered = true;
+                        break;
+                    }
+                    above = GetWindow(above, GW_HWNDPREV);
+                }
+                let is_lost =
+                    is_covered || !is_topmost(self.window) || IsWindowVisible(self.window) == 0;
+                if is_lost {
                     SetWindowPos(self.window, HWND_TOPMOST, 0, 0, 0, 0, flags);
                 }
+                is_lost
             }
         }
 
