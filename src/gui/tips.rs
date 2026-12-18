@@ -58,7 +58,7 @@ impl Topic {
     /// The version that added the card, or last changed what it tells.
     fn changed(self) -> Version {
         match self {
-            Self::Console => [0, 3, 0],
+            Self::Console => [0, 3, 1],
             Self::Update => [0, 2, 2],
             _ => ALL_CHANGED,
         }
@@ -710,6 +710,9 @@ mod tests {
         assert!(tips.news);
         assert_eq!(tips.topics, [Topic::Console, Topic::Update]);
         std::fs::write(&file, "0.2.2").unwrap();
+        assert_eq!(Tips::new(Some(file.clone())).topics, [Topic::Console]);
+        // The card came after its feature.
+        std::fs::write(&file, "0.3.0").unwrap();
         assert_eq!(Tips::new(Some(file.clone())).topics, [Topic::Console]);
         // From the settings, all of them.
         tips.open();
