@@ -88,6 +88,18 @@ that the file arrived intact, compare it with the sum in `Argus.exe.sha256`:
 Get-FileHash .\Argus.exe -Algorithm SHA256
 ```
 
+From version 0.2.1 on, each release also carries an attestation: GitHub Actions signs
+that this very file was built in this repository, from the tagged commit. A file that
+was changed or built elsewhere fails the check. It needs the
+[GitHub CLI](https://cli.github.com):
+
+```powershell
+gh attestation verify .\Argus.exe --repo kirnalamov/argus
+```
+
+The attestation says where the file comes from, not that the code is safe, and Windows
+does not read it: SmartScreen warns all the same.
+
 ### Updating
 
 Download the new `Argus.exe`, start it and press “Update”. It closes the running Argus,
@@ -180,6 +192,10 @@ git tag v0.1.0
 ```powershell
 git push origin v0.1.0
 ```
+
+For a tag, the build also signs an attestation of `Argus.exe` with `actions/attest`.
+That is why the build job has the `id-token`, `attestations` and `artifact-metadata`
+permissions.
 
 ## Work of others
 
