@@ -6,6 +6,7 @@ mod countries;
 mod firewall;
 mod overview;
 mod settings;
+mod update;
 mod usage;
 
 pub use apps::NewIp;

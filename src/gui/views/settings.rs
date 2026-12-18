@@ -101,6 +101,9 @@ impl Dashboard {
             if cfg!(windows) && self.controller.config().is_some() {
                 theme::card(ui, |ui| self.start_settings(ui));
             }
+            if let Some(config) = self.controller.config().cloned() {
+                theme::card(ui, |ui| self.update_settings(ui, &config, actions));
+            }
             if let Some(config) = self.controller.config() {
                 theme::card(ui, |ui| policy_settings(ui, config, actions));
             }

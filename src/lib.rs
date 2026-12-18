@@ -10,6 +10,7 @@ pub mod geo_sync;
 #[cfg(feature = "gui")]
 pub mod gui;
 pub mod supervisor;
+pub mod update;
 pub mod verify;
 #[cfg(windows)]
 pub mod windows_backend;

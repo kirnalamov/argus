@@ -66,6 +66,7 @@ ip_echo = [
 # clock_place = [990, 990]   # from the left and the top, 0 to 1000; set by dragging
 # notify = true         # a notice once everything fits a new exit region
 # notify_size = 100     # percent, 70 to 180
+# check_updates = true  # once a day, ask GitHub whether there is a newer Argus
 
 # Keep apps frozen at any other exit. Remove a rule to accept any value. The service
 # must report what you check: https://1.1.1.1/cdn-cgi/trace only knows the country.

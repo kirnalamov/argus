@@ -3,6 +3,7 @@
 
 use std::cmp::Ordering;
 use std::ffi::OsString;
+use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::atomic::{self, AtomicBool};
@@ -145,6 +146,10 @@ pub fn main(wanted: Wanted) -> Result<ExitCode, String> {
     if gone.load(atomic::Ordering::Relaxed) {
         system::remove_own_program().map_err(|e| e.to_string())?;
     }
+    // A downloaded update is not needed once it has installed itself.
+    if let Err(error) = system::remove_staged_update() {
+        log::warn!("{error}");
+    }
     result
         .map(|()| ExitCode::SUCCESS)
         .map_err(|e| e.to_string())
@@ -171,6 +176,23 @@ struct Window {
 
 fn written(version: Version) -> String {
     version.map(|part| part.to_string()).join(".")
+}
+
+/// Starts `program`, a checked update, to install itself without asking: it closes
+/// this Argus and starts the new version. Starting with Windows stays as it is.
+pub fn launch_update(program: &Path) -> Result<(), String> {
+    let autostart = system::autostart().map_err(|e| e.to_string())?;
+    let wanted = Wanted {
+        now: true,
+        with_windows: !matches!(autostart, Autostart::Off),
+        ..Wanted::default()
+    };
+    let mut command = std::process::Command::new(program);
+    command.args(wanted.command().split(' '));
+    if let Some(folder) = program.parent() {
+        command.current_dir(folder);
+    }
+    command.spawn().map(drop).map_err(|e| e.to_string())
 }
 
 /// Takes a few seconds if Argus is running.

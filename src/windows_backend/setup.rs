@@ -47,7 +47,7 @@ const HOMEPAGE: &str = "https://github.com/kirnalamov/argus";
 /// Opens the window that removes Argus.
 pub const UNINSTALL: &str = "--uninstall";
 
-pub type Version = [u16; 3];
+pub use crate::update::Version;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Installed {
@@ -73,7 +73,7 @@ pub fn installed() -> Result<Option<Installed>> {
     }))
 }
 
-fn version_of(program: &Path) -> Option<Version> {
+pub(super) fn version_of(program: &Path) -> Option<Version> {
     let name = wide(program);
     // SAFETY: the buffer has the size that Windows asks for, and the result points into
     // it. The structure is copied out before the buffer goes.
@@ -102,7 +102,7 @@ fn version_of(program: &Path) -> Option<Version> {
     }
 }
 
-fn need_administrator() -> Result<()> {
+pub(super) fn need_administrator() -> Result<()> {
     if is_elevated()? {
         Ok(())
     } else {
@@ -226,7 +226,7 @@ pub fn remove_own_program() -> Result<()> {
     Ok(())
 }
 
-fn delete_later(program: &Path) -> Result<()> {
+pub(super) fn delete_later(program: &Path) -> Result<()> {
     // Not from the environment, which any program of the user can change.
     let system = known_folder(&FOLDERID_System)?;
     let folder = program.parent().unwrap_or(program);

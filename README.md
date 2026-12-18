@@ -16,8 +16,9 @@ of them at once.
 > when the connection they need is missing.
 
 Everything happens on your computer: no account, no servers of our own and no telemetry.
-Argus contacts the outside for one thing only: it asks, through the tunnel or proxy, what
-your external address is at the moment. This check can be switched off.
+Argus contacts the outside for two things only: it asks, through the tunnel or proxy, what
+your external address is at the moment, and once a day it asks GitHub whether there is a
+newer version. Both can be switched off.
 
 ![Overview: protection is on, country of the exit, traffic and journal](docs/images/overview.png)
 
@@ -102,10 +103,35 @@ does not read it: SmartScreen warns all the same.
 
 ### Updating
 
-Download the new `Argus.exe`, start it and press “Update”. It closes the running Argus,
-replaces it and starts it again; there is no protection for that moment. Settings and rules
-stay. Argus does not look for new versions by itself. The version you have is on the start
-screen.
+When a new version is out, the main page says so, with a link to what is new and an
+“Update” button. Argus downloads `Argus.exe` and `Argus.exe.sha256` from the release,
+checks the sum and lets the new file install itself, as if you had started it: it closes
+the running Argus, replaces it and starts it again. There is no protection for those few
+seconds. Settings and rules stay. If the sum does not match, nothing is changed and the
+error is shown.
+
+The button is there only in the installed copy with administrator rights; elsewhere a
+“Download” button opens the page of the release. You can always update by hand: download
+the new `Argus.exe`, start it and press “Update”. The version you have is on the start
+screen and in the settings.
+
+**The check.** At the start and then once a day, Argus asks
+`https://api.github.com/repos/kirnalamov/argus/releases/latest`. The request carries only
+what HTTP needs, with the User-Agent `Argus/<version>`: no identifier, no settings, no
+language. GitHub sees your address and the version, as with any download. If the check
+fails, it tries again an hour later. Switch it off in the settings under “Updates”, or with
+`check_updates = false` in `[desktop]`.
+
+**What the sum does and does not prove.** It catches a file that was damaged or cut short
+on the way. Argus also compares the file with the sum that GitHub computed on upload, when
+GitHub reports one, takes files only of this repository and only over HTTPS, refuses a
+file whose own version differs from the release, and keeps the download in a folder that
+only administrators can change (`%ProgramData%\argus\update`) until it has installed
+itself. But the sum comes from the same release as the file: whoever could replace the
+file there could replace the sum as well. Argus does not verify the attestation (Sigstore)
+yet, so the update does not prove that the file was built by this repository's workflow.
+For that, check the file yourself with `gh attestation verify`, as shown above, and update
+by hand.
 
 ### Removing
 
@@ -128,6 +154,7 @@ cannot replace to gain administrator rights that way.
 | Traffic totals of 31 days | `traffic.txt` and `traffic_programs.txt` next to it |
 | Former time zone and region | `%LOCALAPPDATA%\argus\environment.toml` |
 | The installed program | `C:\Program Files\Argus\Argus.exe` |
+| A downloaded update, until it has installed itself | `%ProgramData%\argus\update\Argus.exe` |
 
 The traffic files hold no addresses or websites: only the amount for every half hour, and
 in the second one the paths of the programs. Counting by app works while Argus runs with

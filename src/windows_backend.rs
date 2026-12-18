@@ -12,6 +12,7 @@ mod package;
 mod process;
 mod setup;
 mod termination;
+mod update;
 mod usage;
 mod wfp;
 
@@ -29,6 +30,7 @@ pub use setup::{
     remove_own_program, set_up,
 };
 pub use termination::on_termination;
+pub use update::{is_staged_update, open_in_browser, remove_staged_update, stage_update};
 pub use usage::UsageMeter;
 
 use std::ffi::OsStr;

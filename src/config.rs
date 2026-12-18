@@ -343,6 +343,8 @@ pub struct DesktopConfig {
     pub notify: bool,
     /// In percent.
     pub notify_size: u16,
+    /// Asks GitHub once a day whether there is a newer Argus.
+    pub check_updates: bool,
 }
 
 impl DesktopConfig {
@@ -382,6 +384,7 @@ impl Default for DesktopConfig {
             clock_screen: None,
             notify: true,
             notify_size: 100,
+            check_updates: true,
         }
     }
 }

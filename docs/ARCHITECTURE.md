@@ -1,9 +1,10 @@
 # Argus: architecture
 
 `argus` confines chosen applications to a secure tunnel interface or to a local
-proxy. It needs no account or control server and sends no telemetry. The one
-outside contact is the optional exit detection, which asks an IP echo service of
-your choice through the tunnel or proxy.
+proxy. It needs no account or control server and sends no telemetry. It has two
+outside contacts, both optional: the exit detection, which asks an IP echo service
+of your choice through the tunnel or proxy, and the check for a newer release on
+GitHub (`update.rs`).
 
 ## Status
 
@@ -38,6 +39,7 @@ src/
   backend.rs                  SecurityBackend trait, secure_launch()
   supervisor.rs               the state machine below
   verify.rs                   exit check against [verification]
+  update.rs                   the latest release on GitHub, its download and SHA-256
   lang.rs                     the chosen language, t!() and tf!() for every text
   lang/ru.rs                  the Russian dictionary, by the English texts of the source
   activity.rs                 the last 1000 log lines, in memory only
@@ -59,6 +61,7 @@ src/
   windows_backend/termination.rs  cleanup on Ctrl+C, logoff and shutdown
   windows_backend/autostart.rs    the task that starts Argus with Windows
   windows_backend/setup.rs        installs, updates and removes Argus
+  windows_backend/update.rs       keeps a checked download where only administrators write
   windows_backend/instance.rs     a second start only shows the window of the first
   windows_backend/usage.rs        bytes per program, from the network events of Windows
   gui.rs                      window, tabs and the app's life cycle
@@ -71,6 +74,7 @@ src/
   gui/traffic/programs.rs     the same bytes per program
   gui/autostart.rs            the switch for starting with Windows
   gui/setup.rs                the window for installing, updating and removing
+  gui/updates.rs              the daily check for a newer version, and its installation
   gui/tips.rs                 cards that tell what Argus can do, and where
   gui/fonts.rs                Geologica and Golos Text, built in
   gui/related.rs              the other executables of an app: services, workers, updaters
@@ -339,6 +343,18 @@ zone; a process that does not answer is not killed, as that would leave programs
 Removing does the same, and then deletes the task, the shortcut, the entry in the list of
 apps and the program. A running program cannot delete its own file, so a hidden `cmd.exe`
 waits for its end.
+
+**Updating.** Unless `desktop.check_updates` is off, the dashboard asks GitHub for the
+latest release 20 seconds after the start and then once a day, an hour after a failure.
+Only a release with a plain `x.y.z` tag that is newer than the running program is offered.
+“Update” works only in the installed copy with administrator rights: it downloads
+`Argus.exe` and `Argus.exe.sha256`, compares the file with that sum, its size and the
+digest that GitHub reports, and saves it to `%ProgramData%\argus\update`, which only
+administrators can change, so no program of the user can swap it before it runs. A file
+whose version resource differs from the tag is refused. The download is then started with
+`--install --now`, and installs itself as above; afterwards it deletes itself the same way.
+The attestation of the release is not verified: the sum only proves that the file arrived
+as it was published.
 
 **Finding the tunnel.** With `auto = true`, the adapter is recognized by the start of its
 name or of the description of its driver (`KNOWN_TUNNELS` in `config.rs`). Hardware is never

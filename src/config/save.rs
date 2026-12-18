@@ -177,6 +177,11 @@ impl Config {
             ("clock", desktop.clock, default.clock),
             ("clock_on_top", desktop.clock_on_top, default.clock_on_top),
             ("notify", desktop.notify, default.notify),
+            (
+                "check_updates",
+                desktop.check_updates,
+                default.check_updates,
+            ),
         ] {
             set_unless_default(table, key, value.into(), value == default);
         }
@@ -424,6 +429,7 @@ mod tests {
             clock_screen: Some(r"\\.\DISPLAY2".into()),
             notify: true,
             notify_size: 80,
+            check_updates: false,
         };
         config.firewall = vec![
             FirewallApp {

@@ -34,6 +34,8 @@ gui = ["dep:eframe", "dep:rfd", "dep:tray-icon"]
 embed-geo-db = []
 
 [dependencies]
+# Already in the build for TLS; checks the SHA-256 of an update.
+aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys", "prebuilt-nasm"] }
 log = "0.4"
 # Reads GeoLite2 and DB-IP databases. No database is bundled; see `embed-geo-db`.
 maxminddb = "0.34"

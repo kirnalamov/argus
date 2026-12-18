@@ -110,6 +110,7 @@ impl Dashboard {
                     };
                     egui::Frame::new().inner_margin(margin).show(ui, |ui| {
                         ui.spacing_mut().item_spacing = vec2(0.0, 17.0);
+                        self.update_offer(ui);
                         self.tunnel_line(ui, state);
                         self.headline(ui, state, actions);
                         self.region_panel(ui, state);

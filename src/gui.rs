@@ -24,6 +24,7 @@ mod theme;
 mod tips;
 mod traffic;
 mod tray;
+mod updates;
 mod views;
 
 use std::collections::HashMap;
@@ -229,6 +230,7 @@ struct Dashboard {
     adapters_read: Option<Instant>,
     updates_followed: Option<Instant>,
     autostart: AutostartUi,
+    updates: updates::UpdateUi,
     loader: Loader,
     /// The firewall rules that the loader keeps up to date.
     followed: Option<Vec<FirewallApp>>,
@@ -319,6 +321,7 @@ impl Dashboard {
         let mut dashboard = Self::with_controller(controller, tray, wake.clone());
         // Before anything else, so that no change can reach the real firewall.
         dashboard.autostart.is_preview = mode.preview;
+        dashboard.updates.may_check = !mode.preview;
         if mode.preview {
             dashboard.loader.simulate_firewall_writes();
         }
@@ -391,6 +394,7 @@ impl Dashboard {
             adapters_read: None,
             updates_followed: None,
             autostart: AutostartUi::default(),
+            updates: updates::UpdateUi::default(),
             loader,
             followed: None,
             firewall_seen: None,
@@ -459,6 +463,14 @@ impl Dashboard {
                 ..config
             });
         }
+    }
+
+    /// Asks GitHub for a newer version now and then, unless the user said not to.
+    fn follow_releases(&mut self, ctx: &egui::Context) {
+        let config = self.controller.config();
+        let enabled = config.is_none_or(|config| config.desktop.check_updates);
+        let ctx = ctx.clone();
+        self.updates.update(enabled, move || ctx.request_repaint());
     }
 
     fn update_desktop(&self) {
@@ -671,6 +683,7 @@ impl eframe::App for Dashboard {
             self.pictures.add_icon(ctx, source, &icon);
         }
         self.note_firewall();
+        self.follow_releases(ctx);
         if self
             .updates_followed
             .is_none_or(|last| last.elapsed() > Duration::from_secs(5))
