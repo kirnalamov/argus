@@ -1,6 +1,6 @@
 [package]
 name = "argus"
-version = "0.2.2"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.88"
 description = "Local, account-free per-application network kill switch"
