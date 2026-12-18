@@ -242,6 +242,8 @@ struct Dashboard {
     /// The catalog is shown instead of the apps.
     adding: bool,
     catalog_search: String,
+    /// A console program being chosen instead of the catalog.
+    console_form: Option<views::ConsoleForm>,
     /// "Country" is selected for an app, but no country yet.
     choosing_country: bool,
     new_ip: Option<views::NewIp>,
@@ -402,6 +404,7 @@ impl Dashboard {
             selected: None,
             adding: false,
             catalog_search: String::new(),
+            console_form: None,
             choosing_country: false,
             new_ip: None,
             ip_names: HashMap::new(),

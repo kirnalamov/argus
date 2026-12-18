@@ -125,6 +125,24 @@ pub struct LaunchSpec {
     pub working_dir: Option<PathBuf>,
     /// Have the OS kill the process tree when the agent exits for any reason.
     pub kill_with_agent: bool,
+    /// Set when a command typed in a terminal starts the app.
+    pub console: Option<ConsoleLaunch>,
+}
+
+/// What a command in a terminal hands over: the app runs as its child, in its
+/// console, with its environment, as if the terminal had started it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConsoleLaunch {
+    /// The process of the command, which becomes the parent of the app.
+    pub parent: ProcessId,
+    /// When `parent` was created, so that a reused process id is noticed.
+    pub parent_created: u64,
+    /// Standard input, output and error, as handles of `parent`.
+    pub stdio: [u64; 3],
+    pub environment: Vec<(String, String)>,
+    pub working_dir: PathBuf,
+    /// The arguments as they were typed, after those of the app.
+    pub raw_args: String,
 }
 
 /// Starting a Microsoft Store app. It cannot be created suspended: the system starts
@@ -147,6 +165,20 @@ pub struct PackageLaunch {
 pub trait SuspendedProcess: Send {
     fn pid(&self) -> ProcessId;
     fn resume(self: Box<Self>) -> Result<()>;
+
+    /// For a console launch: a handle to the process that its parent can wait on,
+    /// as a handle of the parent.
+    fn parent_handle(&self) -> Option<u64> {
+        None
+    }
+}
+
+/// A launched app.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Launched {
+    pub pid: ProcessId,
+    /// See [`SuspendedProcess::parent_handle`].
+    pub parent_handle: Option<u64>,
 }
 
 #[derive(Debug, Default)]
@@ -238,6 +270,14 @@ pub trait SecurityBackend: Send + Sync {
     fn apply_filters(&self, policy: &FilterPolicy) -> Result<()>;
     fn remove_filters(&self) -> Result<()>;
 
+    /// Brings console programs in line with `config`: the copies of interpreters,
+    /// the commands that terminals find, and the network block that keeps the copies
+    /// offline whenever no agent runs. Needs administrator rights.
+    fn prepare_console(&self, config: &Config) -> Result<()> {
+        let _ = config;
+        Ok(())
+    }
+
     /// Whether the applied filters still exist. The system drops them if its
     /// filtering service is restarted.
     fn filters_active(&self) -> Result<bool>;
@@ -269,6 +309,14 @@ pub trait SecurityBackend: Send + Sync {
     /// Freezes `root` and all its descendants. Processes this backend already
     /// froze are skipped, so calling it repeatedly is safe.
     fn freeze_tree(&self, root: ProcessId) -> Result<FreezeReport>;
+
+    /// Lets processes go on that were held from their start until the filters cover
+    /// them: those started inside console programs. Only those among `seen`, the
+    /// processes whose executables the filters were just made for. Call it after
+    /// the filters and any freezing are in place.
+    fn release_held(&self, seen: &[ProcessId]) {
+        let _ = seen;
+    }
 
     /// Resumes everything this backend froze, returning those that failed. Failed
     /// ones stay tracked, so the call can be retried.
@@ -318,18 +366,38 @@ pub fn secure_launch(
     app: &ProtectedApp,
     path: &SecurePath,
 ) -> Result<ProcessId> {
+    secure_launch_with(backend, config, app, path, None).map(|launched| launched.pid)
+}
+
+/// Like [`secure_launch`], for a command typed in a terminal if `console` is set.
+pub fn secure_launch_with(
+    backend: &dyn SecurityBackend,
+    config: &Config,
+    app: &ProtectedApp,
+    path: &SecurePath,
+    console: Option<ConsoleLaunch>,
+) -> Result<Launched> {
     ensure_covered(config, &app.path)?;
+    if console.is_some() && app.package.is_some() {
+        return Err(BackendError::InvalidArgument(
+            t!("an app from the Microsoft Store cannot be a console program").into(),
+        ));
+    }
     if let Some(aumid) = &app.package {
         // Activation cannot be undone by dropping a handle. The filters are bound to
         // the tunnel, so even if it goes down right now, the app has no way out.
         if backend.find_path(&config.route)?.as_ref() != Some(path) {
             return Err(BackendError::PathDown);
         }
-        return backend.activate_package(&PackageLaunch {
+        let pid = backend.activate_package(&PackageLaunch {
             aumid: aumid.clone(),
             args: app.args.clone(),
             kill_with_agent: config.on_agent_exit(app) == OnAgentExit::Terminate,
             covered: app.images().cloned().collect(),
+        })?;
+        return Ok(Launched {
+            pid,
+            parent_handle: None,
         });
     }
     let process = backend.spawn_suspended(&LaunchSpec {
@@ -337,15 +405,19 @@ pub fn secure_launch(
         args: app.args.clone(),
         working_dir: app.working_dir.clone(),
         kill_with_agent: config.on_agent_exit(app) == OnAgentExit::Terminate,
+        console,
     })?;
 
     // From here on, every early return drops `process`, which kills it.
     if backend.find_path(&config.route)?.as_ref() != Some(path) {
         return Err(BackendError::PathDown);
     }
-    let pid = process.pid();
+    let launched = Launched {
+        pid: process.pid(),
+        parent_handle: process.parent_handle(),
+    };
     process.resume()?;
-    Ok(pid)
+    Ok(launched)
 }
 
 fn ensure_covered(config: &Config, image: &Path) -> Result<()> {

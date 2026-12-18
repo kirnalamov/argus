@@ -10,7 +10,8 @@ use std::ptr::{null, null_mut};
 
 use windows_sys::Win32::Foundation::{
     ERROR_ACCESS_DENIED, ERROR_INVALID_HANDLE, ERROR_SUCCESS, FWP_E_ALREADY_EXISTS,
-    FWP_E_FILTER_NOT_FOUND, FWP_E_SESSION_ABORTED, HANDLE,
+    FWP_E_FILTER_NOT_FOUND, FWP_E_PROVIDER_NOT_FOUND, FWP_E_SESSION_ABORTED,
+    FWP_E_SUBLAYER_NOT_FOUND, HANDLE,
 };
 use windows_sys::Win32::NetworkManagement::WindowsFilteringPlatform::*;
 use windows_sys::Win32::System::Rpc::{
@@ -22,8 +23,13 @@ use super::{canonical_image, os_error, wide};
 use crate::backend::{BackendError, FilterPolicy, ImageRules, LocalProxy, Result, SecurePath};
 use crate::config::same_image;
 
+/// Lives as long as the running agent, so a second one finds it and stops.
 const PROVIDER_KEY: GUID = GUID::from_u128(0x5f0c1d2e_8a37_4b61_9c54_2e7d90ab31f6);
-const SUBLAYER_KEY: GUID = GUID::from_u128(0xb3a9e7c4_16d2_4f08_a5bb_70c6f8e2194d);
+/// Stay until Argus is removed. Every filter lives in this sublayer: the persistent
+/// blocks have the lowest weight there, so the rules of the running agent override
+/// them, but nothing in another sublayer can.
+const PERSISTENT_PROVIDER_KEY: GUID = GUID::from_u128(0x0d6b4f8e_3c21_4a7e_b9d5_81e2f4a6c039);
+const PERSISTENT_SUBLAYER_KEY: GUID = GUID::from_u128(0x7e2a91c5_d84f_4b36_a0e7_5c19b3d8f262);
 
 /// Plain DNS and DNS over TLS.
 const DNS_PORTS: [u16; 2] = [53, 853];
@@ -112,6 +118,8 @@ mod weight {
     pub const APP_BLOCK: u8 = 12;
     pub const SYSTEM_PERMIT: u8 = 8;
     pub const SYSTEM_BLOCK: u8 = 4;
+    /// The persistent blocks, for when no agent runs.
+    pub const GUARD: u8 = 1;
 }
 
 fn plan(policy: &FilterPolicy) -> Vec<Filter> {
@@ -219,6 +227,19 @@ fn plan(policy: &FilterPolicy) -> Vec<Filter> {
     filters
 }
 
+/// The persistent blocks for `images`.
+fn guard_plan(images: &[PathBuf]) -> Vec<Filter> {
+    let block = |image: &PathBuf| {
+        Layer::ALL.map(|layer| Filter {
+            layer,
+            action: Action::Block,
+            weight: weight::GUARD,
+            conditions: vec![Condition::App(image.clone())],
+        })
+    };
+    images.iter().flat_map(block).collect()
+}
+
 /// Applies policies, reopening the WFP session if the filtering service restarts.
 #[derive(Default)]
 pub struct Firewall {
@@ -294,6 +315,30 @@ impl Firewall {
     }
 }
 
+/// Blocks every connection of `images` whether or not Argus runs, until the next
+/// call or [`remove_guards`]. For the copies of interpreters, which nothing else
+/// may use. Missing files are left out.
+pub fn guard_images(images: &[PathBuf]) -> Result<()> {
+    let mut canonical: Vec<PathBuf> = Vec::new();
+    for image in images {
+        match canonical_image(image) {
+            Ok(image) if !canonical.iter().any(|known| same_image(known, &image)) => {
+                canonical.push(image);
+            }
+            Ok(_) => {}
+            Err(error) => log::warn!("{}: {error}", image.display()),
+        }
+    }
+    let engine = Engine::open_persistent()?;
+    engine.ensure_persistent_objects()?;
+    engine.guard(&canonical)
+}
+
+/// Takes out everything that stays after Argus has stopped.
+pub fn remove_guards() -> Result<()> {
+    Engine::open_persistent()?.remove_persistent()
+}
+
 /// Two apps can share an executable, under different names even. Combining their
 /// filters would let the more generous rules win.
 fn canonical_rules(rules: &[ImageRules]) -> Result<Vec<ImageRules>> {
@@ -345,15 +390,38 @@ impl Drop for Engine {
 }
 
 impl Engine {
+    /// A session whose filters the kernel deletes when it closes.
     fn open() -> Result<Self> {
+        Self::open_persistent()?.ensure_persistent_objects()?;
+        let engine = Self::connect(FWPM_SESSION_FLAG_DYNAMIC)?;
+        let transaction = Transaction::begin(engine.handle)?;
+        let mut name = wide("Argus");
+        let mut provider = FWPM_PROVIDER0 {
+            providerKey: PROVIDER_KEY,
+            ..Default::default()
+        };
+        provider.displayData.name = name.as_mut_ptr();
+        // SAFETY: `provider` and the name it points to outlive the call.
+        check(t!("preparing the network rules"), unsafe {
+            FwpmProviderAdd0(engine.handle, &raw const provider, null_mut())
+        })?;
+        transaction.commit()?;
+        Ok(engine)
+    }
+
+    /// A session whose persistent objects stay after it closes.
+    fn open_persistent() -> Result<Self> {
+        Self::connect(0)
+    }
+
+    fn connect(flags: u32) -> Result<Self> {
         let mut name = wide("Argus");
         let mut session = FWPM_SESSION0 {
-            flags: FWPM_SESSION_FLAG_DYNAMIC,
+            flags,
             txnWaitTimeoutInMSec: 5_000,
             ..Default::default()
         };
         session.displayData.name = name.as_mut_ptr();
-
         let mut handle = null_mut();
         // SAFETY: all pointers are valid for the duration of the call.
         check(t!("connecting to the Windows filtering service"), unsafe {
@@ -365,36 +433,146 @@ impl Engine {
                 &raw mut handle,
             )
         })?;
-        let engine = Self {
+        Ok(Self {
             handle,
             filter_ids: Vec::new(),
-        };
+        })
+    }
 
-        let transaction = Transaction::begin(handle)?;
+    /// The persistent provider and sublayer, unless an earlier run made them.
+    fn ensure_persistent_objects(&self) -> Result<()> {
+        let transaction = Transaction::begin(self.handle)?;
+        let mut name = wide("Argus");
         let mut provider = FWPM_PROVIDER0 {
-            providerKey: PROVIDER_KEY,
+            providerKey: PERSISTENT_PROVIDER_KEY,
+            flags: FWPM_PROVIDER_FLAG_PERSISTENT,
             ..Default::default()
         };
         provider.displayData.name = name.as_mut_ptr();
         // SAFETY: `provider` and the name it points to outlive the call.
-        check(t!("preparing the network rules"), unsafe {
-            FwpmProviderAdd0(handle, &raw const provider, null_mut())
-        })?;
-
-        let mut provider_key = PROVIDER_KEY;
+        let status = unsafe { FwpmProviderAdd0(self.handle, &raw const provider, null_mut()) };
+        if status != FWP_E_ALREADY_EXISTS as u32 {
+            check(t!("preparing the network rules"), status)?;
+        }
+        let mut provider_key = PERSISTENT_PROVIDER_KEY;
         let mut sublayer = FWPM_SUBLAYER0 {
-            subLayerKey: SUBLAYER_KEY,
+            subLayerKey: PERSISTENT_SUBLAYER_KEY,
             providerKey: &raw mut provider_key,
+            flags: FWPM_SUBLAYER_FLAG_PERSISTENT,
             weight: u16::MAX,
             ..Default::default()
         };
         sublayer.displayData.name = name.as_mut_ptr();
         // SAFETY: `sublayer` and everything it points to outlive the call.
-        check(t!("preparing the network rules"), unsafe {
-            FwpmSubLayerAdd0(handle, &raw const sublayer, null_mut())
+        let status = unsafe { FwpmSubLayerAdd0(self.handle, &raw const sublayer, null_mut()) };
+        if status != FWP_E_ALREADY_EXISTS as u32 {
+            check(t!("preparing the network rules"), status)?;
+        }
+        transaction.commit()
+    }
+
+    /// The persistent filters, found by their provider.
+    fn persistent_filters(&self) -> Result<Vec<u64>> {
+        let mut enumeration = null_mut();
+        // SAFETY: a live engine handle; a null template lists every filter.
+        check(t!("reading the network rules"), unsafe {
+            FwpmFilterCreateEnumHandle0(self.handle, null(), &raw mut enumeration)
         })?;
-        transaction.commit()?;
-        Ok(engine)
+        let mut ids = Vec::new();
+        let result = loop {
+            let mut entries = null_mut();
+            let mut count = 0;
+            // SAFETY: the enumeration handle is live; the entries are freed below.
+            let status = unsafe {
+                FwpmFilterEnum0(
+                    self.handle,
+                    enumeration,
+                    256,
+                    &raw mut entries,
+                    &raw mut count,
+                )
+            };
+            if let Err(error) = check(t!("reading the network rules"), status) {
+                break Err(error);
+            }
+            // SAFETY: on success `entries` holds `count` filter pointers.
+            unsafe {
+                for index in 0..count as usize {
+                    let filter = &**entries.add(index);
+                    if !filter.providerKey.is_null()
+                        && same_guid(&*filter.providerKey, &PERSISTENT_PROVIDER_KEY)
+                    {
+                        ids.push(filter.filterId);
+                    }
+                }
+                if !entries.is_null() {
+                    FwpmFreeMemory0((&raw mut entries).cast());
+                }
+            }
+            if count < 256 {
+                break Ok(ids);
+            }
+        };
+        // SAFETY: created above and destroyed once.
+        unsafe { FwpmFilterDestroyEnumHandle0(self.handle, enumeration) };
+        result
+    }
+
+    /// Replaces the persistent blocks with ones for `images`.
+    fn guard(&self, images: &[PathBuf]) -> Result<()> {
+        let filters = guard_plan(images);
+        let app_ids = images
+            .iter()
+            .map(|image| Ok((image.as_path(), AppId::from_path(image)?)))
+            .collect::<Result<HashMap<_, _>>>()?;
+        let old = self.persistent_filters()?;
+        let transaction = Transaction::begin(self.handle)?;
+        for id in old {
+            // SAFETY: plain call on a live engine handle.
+            let status = unsafe { FwpmFilterDeleteById0(self.handle, id) };
+            if status != FWP_E_FILTER_NOT_FOUND as u32 {
+                check("deleting a WFP filter", status)?;
+            }
+        }
+        for filter in &filters {
+            self.add_with(
+                filter,
+                &app_ids,
+                PERSISTENT_PROVIDER_KEY,
+                FWPM_FILTER_FLAG_PERSISTENT,
+            )?;
+        }
+        transaction.commit()
+    }
+
+    /// Deletes every persistent object of Argus.
+    fn remove_persistent(&self) -> Result<()> {
+        let old = self.persistent_filters()?;
+        let transaction = Transaction::begin(self.handle)?;
+        for id in old {
+            // SAFETY: plain call on a live engine handle.
+            let status = unsafe { FwpmFilterDeleteById0(self.handle, id) };
+            if status != FWP_E_FILTER_NOT_FOUND as u32 {
+                check("deleting a WFP filter", status)?;
+            }
+        }
+        // SAFETY: plain calls on a live engine handle with static keys.
+        let statuses = unsafe {
+            [
+                FwpmSubLayerDeleteByKey0(self.handle, &PERSISTENT_SUBLAYER_KEY),
+                FwpmProviderDeleteByKey0(self.handle, &PERSISTENT_PROVIDER_KEY),
+            ]
+        };
+        for status in statuses {
+            let missing = [
+                FWP_E_SUBLAYER_NOT_FOUND as u32,
+                FWP_E_PROVIDER_NOT_FOUND as u32,
+            ];
+            if !missing.contains(&status) {
+                check(t!("removing the network rules"), status)?;
+            }
+        }
+        transaction.commit()
     }
 
     /// Swaps all filters in one transaction, so there is no moment without rules.
@@ -428,6 +606,16 @@ impl Engine {
     }
 
     fn add(&self, filter: &Filter, app_ids: &HashMap<&Path, AppId>) -> Result<u64> {
+        self.add_with(filter, app_ids, PROVIDER_KEY, 0)
+    }
+
+    fn add_with(
+        &self,
+        filter: &Filter,
+        app_ids: &HashMap<&Path, AppId>,
+        provider: GUID,
+        flags: u32,
+    ) -> Result<u64> {
         let mut conditions: Vec<_> = filter
             .conditions
             .iter()
@@ -437,12 +625,13 @@ impl Engine {
             Action::Permit => "Argus: permit",
             Action::Block => "Argus: block",
         });
-        let mut provider_key = PROVIDER_KEY;
+        let mut provider_key = provider;
 
         let mut raw = FWPM_FILTER0 {
             providerKey: &raw mut provider_key,
             layerKey: filter.layer.key(),
-            subLayerKey: SUBLAYER_KEY,
+            subLayerKey: PERSISTENT_SUBLAYER_KEY,
+            flags,
             numFilterConditions: conditions.len() as u32,
             filterCondition: conditions.as_mut_ptr(),
             ..Default::default()
@@ -457,7 +646,7 @@ impl Engine {
             // another sublayer can override it.
             Action::Block => {
                 raw.action.r#type = FWP_ACTION_BLOCK;
-                raw.flags = FWPM_FILTER_FLAG_CLEAR_ACTION_RIGHT;
+                raw.flags |= FWPM_FILTER_FLAG_CLEAR_ACTION_RIGHT;
             }
         }
 
@@ -469,6 +658,10 @@ impl Engine {
         })?;
         Ok(id)
     }
+}
+
+fn same_guid(a: &GUID, b: &GUID) -> bool {
+    (a.data1, a.data2, a.data3, a.data4) == (b.data1, b.data2, b.data3, b.data4)
 }
 
 /// The result borrows from its arguments through raw pointers.
@@ -660,7 +853,11 @@ mod tests {
     /// Evaluates a plan the way WFP does within one sublayer: the heaviest match
     /// wins, and no match means the traffic is not ours to judge.
     fn decide(policy: &FilterPolicy, layer: Layer, flow: &Flow) -> Action {
-        plan(policy)
+        decide_among(&plan(policy), layer, flow)
+    }
+
+    fn decide_among(filters: &[Filter], layer: Layer, flow: &Flow) -> Action {
+        filters
             .iter()
             .filter(|f| f.layer == layer)
             .filter(|f| {
@@ -681,6 +878,34 @@ mod tests {
             })
             .max_by_key(|f| f.weight)
             .map_or(Action::Permit, |f| f.action)
+    }
+
+    #[test]
+    fn the_persistent_block_yields_only_to_a_running_agent() {
+        let guards = guard_plan(&[APP.into()]);
+        let mut both = plan(&policy());
+        both.extend(guards.clone());
+        let through_tunnel = flow(APP, TUNNEL, 443);
+        assert_eq!(
+            decide_among(&both, Layer::ConnectV4, &through_tunnel),
+            Action::Permit
+        );
+        assert_eq!(
+            decide_among(&both, Layer::ConnectV4, &flow(APP, ETHERNET, 443)),
+            Action::Block
+        );
+        // Without an agent, nothing gets through, not even to the tunnel.
+        for layer in Layer::ALL {
+            assert_eq!(decide_among(&guards, layer, &through_tunnel), Action::Block);
+            assert_eq!(
+                decide_among(&guards, layer, &local_flow(APP, 80)),
+                Action::Block
+            );
+            assert_eq!(
+                decide_among(&guards, layer, &flow(OTHER, ETHERNET, 443)),
+                Action::Permit
+            );
+        }
     }
 
     #[test]

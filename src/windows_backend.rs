@@ -2,6 +2,8 @@
 
 mod autostart;
 mod clock;
+pub mod console;
+mod console_pipe;
 mod elevation;
 mod environment;
 mod events;
@@ -18,13 +20,16 @@ mod wfp;
 
 pub use autostart::{Autostart, HIDDEN, autostart, com, disable_autostart, enable_autostart};
 pub use clock::clock_in;
+pub use console_pipe::{
+    run_if_command, serve as serve_console, stop_serving as stop_serving_console,
+};
 pub use elevation::{
     check_protected, create_protected_directory, is_refusal, restart_elevated, run_elevated,
 };
 pub use instance::{Calls, Instance, claim_instance};
 pub use network::{address_of, addresses_of, is_physical, traffic_of};
 pub use package::{installed_package, package_executable};
-pub use process::is_elevated;
+pub use process::{creation_time, is_elevated};
 pub use setup::{
     Installed, UNINSTALL, Version, close_running, installed, open_installed, own_version, remove,
     remove_own_program, set_up,
@@ -32,6 +37,7 @@ pub use setup::{
 pub use termination::on_termination;
 pub use update::{is_staged_update, open_in_browser, remove_staged_update, stage_update};
 pub use usage::UsageMeter;
+pub use wfp::remove_guards as remove_console_guards;
 
 use std::ffi::OsStr;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -149,6 +155,11 @@ impl SecurityBackend for WindowsBackend {
         Ok(names)
     }
 
+    fn prepare_console(&self, config: &crate::config::Config) -> Result<()> {
+        let copies = console::prepare(config)?;
+        wfp::guard_images(&copies)
+    }
+
     fn apply_filters(&self, policy: &FilterPolicy) -> Result<()> {
         lock(&self.firewall).apply(policy)
     }
@@ -172,7 +183,11 @@ impl SecurityBackend for WindowsBackend {
 
     fn watch(&self, notify: Notify) -> Result<Subscription> {
         let port = self.processes.event_port()?;
-        Ok(Box::new(events::Watch::new(notify, port)?))
+        Ok(Box::new(events::Watch::new(
+            notify,
+            port,
+            self.processes.held(),
+        )?))
     }
 
     fn find_running(&self, images: &[PathBuf]) -> Result<Vec<RunningProcess>> {
@@ -185,6 +200,10 @@ impl SecurityBackend for WindowsBackend {
 
     fn thaw_all(&self) -> Vec<(ProcessId, BackendError)> {
         self.processes.thaw_all()
+    }
+
+    fn release_held(&self, seen: &[ProcessId]) {
+        self.processes.release_held(seen);
     }
 
     fn snapshot_environment(&self) -> Result<()> {

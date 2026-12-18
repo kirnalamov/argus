@@ -8,8 +8,8 @@ use std::ptr::{null, null_mut};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use windows_sys::Win32::Foundation::{
-    ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, ERROR_MORE_DATA, ERROR_SUCCESS, FILETIME,
-    GetLastError, HANDLE, INVALID_HANDLE_VALUE, LocalFree, RtlNtStatusToDosError,
+    DuplicateHandle, ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, ERROR_MORE_DATA, ERROR_SUCCESS,
+    FILETIME, GetLastError, HANDLE, INVALID_HANDLE_VALUE, LocalFree, RtlNtStatusToDosError,
     STATUS_PROCESS_IS_TERMINATING, WAIT_OBJECT_0,
 };
 use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
@@ -35,19 +35,20 @@ use windows_sys::Win32::System::Threading::{
     DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess,
     GetProcessTimes, InitializeProcThreadAttributeList, IsProcessCritical, OpenProcess,
     OpenProcessToken, PROC_THREAD_ATTRIBUTE_JOB_LIST, PROC_THREAD_ATTRIBUTE_PARENT_PROCESS,
-    PROCESS_CREATE_PROCESS, PROCESS_INFORMATION, PROCESS_NAME_WIN32,
+    PROCESS_CREATE_PROCESS, PROCESS_DUP_HANDLE, PROCESS_INFORMATION, PROCESS_NAME_WIN32,
     PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_QUOTA, PROCESS_SUSPEND_RESUME,
     PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, QueryFullProcessImageNameW, ResumeThread,
-    STARTUPINFOEXW, TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject,
+    STARTF_USESTDHANDLES, STARTUPINFOEXW, TerminateProcess, UpdateProcThreadAttribute,
+    WaitForSingleObject,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{GetShellWindow, GetWindowThreadProcessId};
 use windows_sys::core::PCWSTR;
 
-use super::events::JOB_KEY;
+use super::events::{HOLD_KEY, JOB_KEY};
 use super::{canonical_image, last_error, lock, os_error, wide};
 use crate::backend::{
-    BackendError, FreezeReport, LaunchSpec, PackageLaunch, ProcessId, Result, RunningProcess,
-    SuspendedProcess,
+    BackendError, ConsoleLaunch, FreezeReport, LaunchSpec, PackageLaunch, ProcessId, Result,
+    RunningProcess, SuspendedProcess,
 };
 use crate::config::fold_case;
 
@@ -73,6 +74,74 @@ pub struct ProcessControl {
     jobs: Mutex<Vec<LaunchedJob>>,
     /// Where the job objects report new processes, once anybody listens.
     port: OnceLock<Arc<OwnedHandle>>,
+    held: Arc<Held>,
+}
+
+/// New processes of console programs, paused from their first moment until the
+/// filters cover their executables. Programs of the terminal often start helpers
+/// that would otherwise have a moment online before Argus notices them.
+#[derive(Default)]
+pub struct Held(Mutex<HashMap<ProcessId, OwnedHandle>>);
+
+impl Held {
+    /// Pauses a process that has just joined a job. A second report of the same one
+    /// changes nothing.
+    pub fn hold(&self, pid: ProcessId) {
+        let mut held = lock(&self.0);
+        if held.contains_key(&pid) {
+            return;
+        }
+        match open_to_suspend(pid) {
+            Ok(Some(handle)) => {
+                // SAFETY: the handle is open with PROCESS_SUSPEND_RESUME access.
+                let status = unsafe { NtSuspendProcess(handle.as_raw_handle()) };
+                if status >= 0 {
+                    held.insert(pid, handle);
+                } else if !has_exited(&handle) {
+                    log::warn!("{}", nt_error(t!("pausing a new process"), status));
+                }
+            }
+            Ok(None) => {}
+            Err(error) => log::warn!("{error}"),
+        }
+    }
+
+    /// Lets the held processes among `seen` go on. Suspension counts nest, so a
+    /// process frozen meanwhile stays frozen.
+    pub fn release(&self, seen: &[ProcessId]) {
+        let mut held = lock(&self.0);
+        let ready: Vec<_> = held
+            .keys()
+            .filter(|pid| seen.contains(pid))
+            .copied()
+            .collect();
+        let ready = ready.into_iter().filter_map(|pid| held.remove_entry(&pid));
+        resume_held(ready.collect());
+    }
+
+    pub fn release_all(&self) {
+        resume_held(lock(&self.0).drain().collect());
+    }
+}
+
+fn resume_held(processes: Vec<(ProcessId, OwnedHandle)>) {
+    for (pid, handle) in processes {
+        // SAFETY: the handle is open with PROCESS_SUSPEND_RESUME access.
+        let status = unsafe { NtResumeProcess(handle.as_raw_handle()) };
+        if status < 0 && !has_exited(&handle) {
+            let error = nt_error(t!("unfreezing a process"), status);
+            log::error!(
+                "{}",
+                tf!("could not unfreeze process {pid}: {error}", pid, error)
+            );
+        }
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        self.release_all();
+    }
 }
 
 /// The job object of a launched app. Descendants join it automatically, even
@@ -89,7 +158,12 @@ impl ProcessControl {
         let program = canonical_image(&spec.program)?;
         let job = create_job(spec.kill_with_agent)?;
         if let Some(port) = self.port.get() {
-            report_to(&job, port)?;
+            let key = if spec.console.is_some() {
+                HOLD_KEY
+            } else {
+                JOB_KEY
+            };
+            report_to(&job, port, key)?;
         }
         let process = create_process(&program, spec, &job)?;
 
@@ -117,7 +191,7 @@ impl ProcessControl {
     pub fn activate_package(&self, launch: &PackageLaunch) -> Result<ProcessId> {
         let job = create_job(launch.kill_with_agent)?;
         if let Some(port) = self.port.get() {
-            report_to(&job, port)?;
+            report_to(&job, port, JOB_KEY)?;
         }
         let pid = super::package::activate(&launch.aumid, &join_arguments(&launch.args)?)?;
         let access = PROCESS_SET_QUOTA
@@ -285,7 +359,17 @@ impl ProcessControl {
         }
     }
 
+    /// The processes that the event thread pauses.
+    pub fn held(&self) -> Arc<Held> {
+        self.held.clone()
+    }
+
+    pub fn release_held(&self, seen: &[ProcessId]) {
+        self.held.release(seen);
+    }
+
     pub fn thaw_all(&self) -> Vec<(ProcessId, BackendError)> {
+        self.held.release_all();
         let mut failed = Vec::new();
         lock(&self.frozen).retain(|&pid, handle| {
             // SAFETY: the handle is open with PROCESS_SUSPEND_RESUME access.
@@ -458,6 +542,39 @@ pub fn is_elevated() -> Result<bool> {
 pub fn user_sid() -> Result<String> {
     // SAFETY: GetCurrentProcess returns a pseudo handle that is always valid.
     let token = open_token(unsafe { GetCurrentProcess() }, TOKEN_QUERY)?;
+    token_user(&token)
+}
+
+/// The user signed in to the desktop. Usually the same as [`user_sid`], but Argus
+/// may have got its administrator rights from another account.
+pub fn desktop_user_sid() -> Result<String> {
+    let shell = shell_process()?;
+    let token = open_token(shell.as_raw_handle(), TOKEN_QUERY)?;
+    token_user(&token)
+}
+
+/// Whether a process runs with administrator rights.
+pub fn process_is_elevated(process: &OwnedHandle) -> Result<bool> {
+    let token = open_token(process.as_raw_handle(), TOKEN_QUERY)?;
+    token_is_elevated(&token)
+}
+
+/// The user that a process runs as, as `S-1-5-…`.
+pub fn process_user(process: &OwnedHandle) -> Result<String> {
+    token_user(&open_token(process.as_raw_handle(), TOKEN_QUERY)?)
+}
+
+/// The executable of an open process.
+pub fn process_image(process: &OwnedHandle) -> Result<PathBuf> {
+    image_path(process)
+}
+
+/// When an open process was created.
+pub fn process_created(process: &OwnedHandle) -> Option<u64> {
+    created_at(process)
+}
+
+fn token_user(token: &OwnedHandle) -> Result<String> {
     // Aligned for the structure at its start, with room for the longest SID.
     let mut buffer = [0_u64; 32];
     let mut size = 0;
@@ -509,11 +626,16 @@ struct Suspended {
     process: OwnedHandle,
     main_thread: OwnedHandle,
     resumed: bool,
+    parent_handle: Option<u64>,
 }
 
 impl SuspendedProcess for Suspended {
     fn pid(&self) -> ProcessId {
         self.pid
+    }
+
+    fn parent_handle(&self) -> Option<u64> {
+        self.parent_handle
     }
 
     fn resume(mut self: Box<Self>) -> Result<()> {
@@ -559,9 +681,9 @@ fn create_job(kill_on_close: bool) -> Result<OwnedHandle> {
 }
 
 /// Must be called before the first process joins, or its message is lost.
-fn report_to(job: &OwnedHandle, port: &OwnedHandle) -> Result<()> {
+fn report_to(job: &OwnedHandle, port: &OwnedHandle, key: usize) -> Result<()> {
     let target = JOBOBJECT_ASSOCIATE_COMPLETION_PORT {
-        CompletionKey: std::ptr::without_provenance_mut(JOB_KEY),
+        CompletionKey: std::ptr::without_provenance_mut(key),
         CompletionPort: port.as_raw_handle(),
     };
     // SAFETY: the buffer is of the type and size this class expects.
@@ -617,16 +739,39 @@ fn job_members(job: &OwnedHandle) -> Result<Vec<ProcessId>> {
 fn create_process(program: &Path, spec: &LaunchSpec, job: &OwnedHandle) -> Result<Suspended> {
     let application = wide(program);
     let mut command_line = command_line(program, &spec.args)?;
-    let working_dir = spec.working_dir.as_ref().map(wide);
+    let console = spec.console.as_ref();
+    if let Some(console) = console {
+        if console.raw_args.contains('\0') {
+            return Err(BackendError::InvalidArgument(
+                t!("an argument contains an invalid character").into(),
+            ));
+        }
+        // As typed: programs parse their command line in different ways.
+        let raw = console.raw_args.trim();
+        if !raw.is_empty() {
+            command_line.pop();
+            command_line.push(u16::from(b' '));
+            command_line.extend(raw.encode_utf16());
+            command_line.push(0);
+        }
+    }
+    let working_dir = match console {
+        Some(console) => Some(wide(&console.working_dir)),
+        None => spec.working_dir.as_ref().map(wide),
+    };
 
     // The agent runs elevated but the app must not. With the desktop shell as its
-    // parent, the app gets the signed-in user's normal token instead of ours.
-    let shell = if is_elevated()? {
-        Some(shell_process()?)
-    } else {
-        None
+    // parent, the app gets the signed-in user's normal token instead of ours. A
+    // command typed in a terminal is the parent itself, and passes on its console.
+    let shell = match console {
+        Some(console) => Some(console_parent(console)?),
+        None if is_elevated()? => Some(shell_process()?),
+        None => None,
     };
-    let environment = shell.as_ref().map(Environment::of_process).transpose()?;
+    let environment = match console {
+        Some(console) => Some(Environment::from_list(&console.environment)),
+        None => shell.as_ref().map(Environment::of_process).transpose()?,
+    };
 
     // These arrays must outlive `attributes`, which stores pointers to them.
     let job_list = [job.as_raw_handle()];
@@ -641,6 +786,18 @@ fn create_process(program: &Path, spec: &LaunchSpec, job: &OwnedHandle) -> Resul
     let mut startup = STARTUPINFOEXW::default();
     startup.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
     startup.lpAttributeList = attributes.as_ptr();
+    // Console programs need their own console: with the shell as parent they
+    // cannot attach to ours and would die with STATUS_DLL_INIT_FAILED.
+    let mut flags = CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT;
+    if let Some(console) = console {
+        // The handles are those of the parent, which made them inheritable.
+        startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+        startup.StartupInfo.hStdInput = console.stdio[0] as HANDLE;
+        startup.StartupInfo.hStdOutput = console.stdio[1] as HANDLE;
+        startup.StartupInfo.hStdError = console.stdio[2] as HANDLE;
+    } else {
+        flags |= CREATE_NEW_CONSOLE;
+    }
     let mut info = PROCESS_INFORMATION::default();
     // SAFETY: all strings are NUL-terminated, the command line is writable, and
     // every buffer, including those the attributes refer to, outlives the call.
@@ -650,14 +807,10 @@ fn create_process(program: &Path, spec: &LaunchSpec, job: &OwnedHandle) -> Resul
             command_line.as_mut_ptr(),
             null(),
             null(),
-            0,
-            // Console programs need their own console: with the shell as parent they
-            // cannot attach to ours and would die with STATUS_DLL_INIT_FAILED.
-            CREATE_NEW_CONSOLE
-                | CREATE_SUSPENDED
-                | CREATE_UNICODE_ENVIRONMENT
-                | EXTENDED_STARTUPINFO_PRESENT,
-            environment.as_ref().map_or(null(), |e| e.0.cast_const()),
+            // Inherited from the parent named in the attributes, not from us.
+            i32::from(console.is_some()),
+            flags,
+            environment.as_ref().map_or(null(), Environment::as_ptr),
             working_dir.as_ref().map_or(null(), |d| d.as_ptr()),
             &raw const startup.StartupInfo,
             &raw mut info,
@@ -673,12 +826,54 @@ fn create_process(program: &Path, spec: &LaunchSpec, job: &OwnedHandle) -> Resul
             OwnedHandle::from_raw_handle(info.hThread),
         )
     };
+    let parent_handle = match (console, &shell) {
+        (Some(_), Some(parent)) => Some(duplicate_for_waiting(&process, parent)?),
+        _ => None,
+    };
     Ok(Suspended {
         pid: info.dwProcessId,
         process,
         main_thread,
         resumed: false,
+        parent_handle,
     })
+}
+
+/// The process of the command that the user typed, if it still is the same one.
+fn console_parent(console: &ConsoleLaunch) -> Result<OwnedHandle> {
+    let access = PROCESS_CREATE_PROCESS | PROCESS_DUP_HANDLE | PROCESS_QUERY_LIMITED_INFORMATION;
+    let parent =
+        open_process(console.parent, access)?.ok_or(BackendError::NoSuchProcess(console.parent))?;
+    if created_at(&parent) != Some(console.parent_created) || has_exited(&parent) {
+        return Err(BackendError::NoSuchProcess(console.parent));
+    }
+    if token_is_elevated(&open_token(parent.as_raw_handle(), TOKEN_QUERY)?)? {
+        return Err(BackendError::InvalidArgument(
+            t!("the command runs with administrator rights, so the program was not started").into(),
+        ));
+    }
+    Ok(parent)
+}
+
+/// A handle in `parent` that lets it wait for `process` and read its exit code.
+fn duplicate_for_waiting(process: &OwnedHandle, parent: &OwnedHandle) -> Result<u64> {
+    let mut copy = null_mut();
+    // SAFETY: valid handles; the copy belongs to `parent` from now on.
+    let ok = unsafe {
+        DuplicateHandle(
+            GetCurrentProcess(),
+            process.as_raw_handle(),
+            parent.as_raw_handle(),
+            &raw mut copy,
+            PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION,
+            0,
+            0,
+        )
+    };
+    if ok == 0 {
+        return Err(last_error(t!("handing the program over to the terminal")));
+    }
+    Ok(copy as u64)
 }
 
 fn shell_process() -> Result<OwnedHandle> {
@@ -695,8 +890,12 @@ fn shell_process() -> Result<OwnedHandle> {
     )))
 }
 
-/// The default environment of another process's user.
-struct Environment(*mut core::ffi::c_void);
+/// An environment block for a new process.
+enum Environment {
+    /// The default environment of another process's user.
+    System(*mut core::ffi::c_void),
+    Own(Vec<u16>),
+}
 
 impl Environment {
     fn of_process(process: &OwnedHandle) -> Result<Self> {
@@ -706,14 +905,47 @@ impl Environment {
         if unsafe { CreateEnvironmentBlock(&raw mut block, token.as_raw_handle(), 0) } == 0 {
             return Err(last_error(t!("preparing the environment of the user")));
         }
-        Ok(Self(block))
+        Ok(Self::System(block))
+    }
+
+    /// Windows expects the names sorted, without regard to case.
+    fn from_list(variables: &[(String, String)]) -> Self {
+        let mut sorted: Vec<_> = variables
+            .iter()
+            .filter(|(name, _)| {
+                // Names like `=C:` start with `=`, but have no other.
+                let rest = name.chars().skip(1);
+                !name.is_empty() && !rest.clone().any(|c| c == '=' || c == '\0')
+            })
+            .filter(|(_, value)| !value.contains('\0'))
+            .collect();
+        sorted.sort_by_key(|(name, _)| name.to_uppercase());
+        let mut block = Vec::new();
+        for (name, value) in sorted {
+            block.extend(format!("{name}={value}").encode_utf16());
+            block.push(0);
+        }
+        if block.is_empty() {
+            block.push(0);
+        }
+        block.push(0);
+        Self::Own(block)
+    }
+
+    fn as_ptr(&self) -> *const core::ffi::c_void {
+        match self {
+            Self::System(block) => block.cast_const(),
+            Self::Own(block) => block.as_ptr().cast(),
+        }
     }
 }
 
 impl Drop for Environment {
     fn drop(&mut self) {
-        // SAFETY: allocated by CreateEnvironmentBlock.
-        unsafe { DestroyEnvironmentBlock(self.0) };
+        if let Self::System(block) = self {
+            // SAFETY: allocated by CreateEnvironmentBlock.
+            unsafe { DestroyEnvironmentBlock(*block) };
+        }
     }
 }
 

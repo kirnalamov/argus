@@ -9,6 +9,7 @@ mod settings;
 mod update;
 mod usage;
 
+pub use add::ConsoleForm;
 pub use apps::NewIp;
 pub use firewall::{Filter, FirewallUi};
 pub use overview::OverviewUi;

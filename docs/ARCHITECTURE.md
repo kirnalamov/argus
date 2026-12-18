@@ -37,6 +37,7 @@ src/
   config/versioned.rs         programs whose folder changes with every version
   config/save.rs              saving without losing comments
   backend.rs                  SecurityBackend trait, secure_launch()
+  console.rs                  from a terminal command to the program it really runs
   supervisor.rs               the state machine below
   verify.rs                   exit check against [verification]
   update.rs                   the latest release on GitHub, its download and SHA-256
@@ -64,6 +65,8 @@ src/
   windows_backend/update.rs       keeps a checked download where only administrators write
   windows_backend/instance.rs     a second start only shows the window of the first
   windows_backend/usage.rs        bytes per program, from the network events of Windows
+  windows_backend/console.rs      copies of interpreters, commands, the system PATH
+  windows_backend/console_pipe.rs the command in a terminal asks the running Argus
   gui.rs                      window, tabs and the app's life cycle
   gui/controller.rs           owns the supervisor and the config file
   gui/head.rs                 the head of Argus: which eyes are open, and the light around it
@@ -457,6 +460,56 @@ resolver (off by default), LLMNR or mDNS.
 report a process after it has started. On Windows this causes no leak, because the
 filters match the path before the app ever runs.
 
+## Console programs
+
+A program of the terminal reaches its executable through wrappers, and often that
+executable is an interpreter shared with every other script. Three parts deal with it.
+
+**Resolving** (`console.rs`, no OS calls). The command is looked up in `PATH` with
+`PATHEXT`, as a terminal does, passing over Argus's own folder of commands. Batch files
+are read for the line with `%*`; every value a `SET` gives a variable is a candidate, in
+the order of the file, and the first command whose program exists wins. That covers the
+shims of npm (old and new), pnpm and npm itself. Scoop's `.shim` files name their target.
+Launchers of pip and uv are executables with a zip archive appended and the path of
+Python before it; Python then runs the launcher itself as its script. A `python.exe` of a
+virtual environment leads to the base Python through `pyvenv.cfg`, and the environment is
+kept. A command that leads to a bare interpreter is refused, and so are Store aliases,
+Volta and interpreters that cannot be copied yet.
+
+**Copies** (`windows_backend/console.rs`). Node.js, Bun and Deno are single files and are
+copied as they are. Python is copied with the DLLs of its folder into
+`console\<command>\Scripts\`, with a `pyvenv.cfg` one level up whose `home` is the original
+folder, so the standard library is found there. A virtual environment's packages are added
+with a `.pth` file. Copies are compared byte for byte at every start and every change of
+settings and renewed when the original changed; a copy in use is moved aside first.
+`ProtectedApp.path` is the copy and `args` starts with the script, so every existing rule,
+the freezing and the launch work as for any program.
+
+A copy must never be usable without Argus. WFP keeps **persistent** blocks for the
+copies, weight 1, in a persistent sublayer that the running agent also puts its own
+filters into. Within a sublayer the heaviest match decides, so the agent's permits (12
+to 15) override the block while it runs, and nothing in another sublayer can, because the
+block clears the action right. The dynamic provider remains, and still tells whether
+another agent is running.
+
+**Commands** (`windows_backend/console_pipe.rs`). `%ProgramData%\argus\bin\<command>.exe`,
+first in the PATH of the system and writable only by administrators, are hard links to a copy of the running `Argus.exe` whose PE header says "console", so a
+terminal waits for it and shares its console. Started from that folder, `main` does
+nothing but this: refuse administrator rights, connect to `\\.\pipe\argus-console`, check
+that administrators own the pipe, and send its arguments as typed, its folder, its
+environment and its standard handles, made inheritable. Argus checks the client process
+(its executable is in the folder, it is not elevated, it is the user of the desktop),
+waits until it is safe like any launch, and creates the program suspended with the command
+as `PROC_THREAD_ATTRIBUTE_PARENT_PROCESS`: the program inherits the command's token,
+console and handles. A handle to it, duplicated into the command, lets the command wait
+and pass on the exit code. Ctrl+C ends the command while it waits and goes to the program
+once it runs.
+
+The job of such a program reports new processes under a key of its own. The event thread
+suspends each one at once; the supervisor resumes it after its next survey, filters and
+freezing, and only if it was in that survey. Suspension counts nest, so a process that had
+to be frozen stays frozen.
+
 ## Known limits
 
 - **Filters match the executable path.** A copied executable is not covered. Apps
@@ -473,6 +526,12 @@ filters match the path before the app ever runs.
 - **Child processes with a different executable** have network access for the moment
   until the supervisor has seen them, unless listed in `helpers`. If the app was
   started outside `argus`, that can take until the next look, up to 2 seconds.
+- **The command is the same for every user.** Its folder is first in the PATH of the
+  system, because Windows puts that before the user's, where programs installed for all
+  users would otherwise win. Other users, services and scheduled tasks reach Argus too,
+  and it refuses them.
+- **The original interpreter** of a console program is not protected. Running
+  `node path\to\cli.js` yourself bypasses the copy and its rules.
 - **Delegated traffic** is not covered: an app can ask another program (BITS, the
   default browser, a local proxy) to connect for it.
 - **`config.toml` needs an administrator-only location.** If normal programs can

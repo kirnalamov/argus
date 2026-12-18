@@ -118,3 +118,19 @@ helpers = [
 # name = "Calculator"
 # path = 'C:\Program Files\WindowsApps\Microsoft.WindowsCalculator_11.2607.0.0_x64__8wekyb3d8bbwe\CalculatorApp.exe'
 # package = "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App"
+
+# A console program, started by a command in a terminal. Add it with "Console program…"
+# in the dashboard, which finds what the command runs and makes the copy. For a program
+# on Node.js, Bun, Deno or Python, `path` is a copy of the interpreter that Argus keeps
+# for it alone, `runtime` the interpreter it copies and `args` begins with the script.
+# [[app]]
+# name = "gemini"
+# path = 'C:\ProgramData\argus\console\gemini\node.exe'
+# args = ['C:\Users\me\AppData\Roaming\npm\node_modules\@google\gemini-cli\dist\index.js']
+# [app.console]
+# command = "gemini"
+# runtime = 'C:\Program Files\nodejs\node.exe'
+# For Python in a virtual environment, as with pipx:
+# venv = 'C:\Users\me\pipx\venvs\aider-chat'
+# Typing the command in a terminal starts the program under protection (default).
+# in_terminal = true

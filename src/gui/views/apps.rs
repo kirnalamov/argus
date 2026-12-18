@@ -63,6 +63,7 @@ impl Dashboard {
                     if ui.add_sized(vec2(width, 46.0), button).clicked() {
                         self.adding = true;
                         self.catalog_search.clear();
+                        self.console_form = None;
                     }
                 });
                 ui.add_space(4.0);
@@ -149,8 +150,28 @@ impl Dashboard {
                             t!("From the Microsoft Store: the rules cover the whole folder of the app and move on to new versions."),
                         ));
                     }
+                    if let Some(console) = &editor.app.console {
+                        if let Some(runtime) = &console.runtime {
+                            ui.label(theme::muted(tf!(
+                                "A copy of {} for this program alone. Without Argus running, it has no network.",
+                                runtime.display()
+                            )));
+                        }
+                        if console.in_terminal {
+                            ui.label(theme::muted(tf!(
+                                "Start it with the command “{}” in a terminal. Terminals that were open before it was added need to be opened again.",
+                                console.command
+                            )));
+                        }
+                    }
                 },
                 |ui| {
+                    let in_terminal = editor.app.console.as_ref().filter(|c| c.in_terminal);
+                    if let Some(console) = in_terminal {
+                        let text = RichText::new(format!("> {}", console.command)).monospace().size(15.0);
+                        ui.label(text);
+                        return;
+                    }
                     let stopped = live.is_some_and(|live| live.run == AppRun::Stopped);
                     let button = theme::primary(t!("Launch protected"));
                     if ui.add_enabled(stopped, button).clicked() {

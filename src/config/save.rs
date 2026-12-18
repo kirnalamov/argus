@@ -7,8 +7,8 @@ use std::path::Path;
 use toml_edit::{Array, ArrayOfTables, DocumentMut, InlineTable, Item, Table, Value};
 
 use super::{
-    Config, ConfigError, DesktopConfig, ExitRule, GeoSyncConfig, Home, OnAgentExit, OnWrongExit,
-    ProtectedApp, RawPolicy, SavedIp, SecureRoute, TunnelSelector, default_interval,
+    Config, ConfigError, ConsoleApp, DesktopConfig, ExitRule, GeoSyncConfig, Home, OnAgentExit,
+    OnWrongExit, ProtectedApp, RawPolicy, SavedIp, SecureRoute, TunnelSelector, default_interval,
 };
 
 impl Config {
@@ -293,6 +293,32 @@ fn write_app(app: &ProtectedApp, table: &mut Table) {
     set_unless_default(table, "lock_mode", app.lock_mode.into(), !app.lock_mode);
     set(table, "allow_loopback", app.allow_loopback.map(Into::into));
     set(table, "on_agent_exit", app.on_agent_exit.map(on_agent_exit));
+    write_console(app.console.as_ref(), table);
+}
+
+fn write_console(console: Option<&ConsoleApp>, table: &mut Table) {
+    let Some(console) = console else {
+        table.remove("console");
+        return;
+    };
+    let mut inner = match table.remove("console") {
+        Some(Item::Table(inner)) => inner,
+        _ => Table::new(),
+    };
+    set(&mut inner, "command", Some(console.command.as_str().into()));
+    set(
+        &mut inner,
+        "runtime",
+        console.runtime.as_deref().map(path_value),
+    );
+    set(&mut inner, "venv", console.venv.as_deref().map(path_value));
+    set_unless_default(
+        &mut inner,
+        "in_terminal",
+        console.in_terminal.into(),
+        console.in_terminal,
+    );
+    table.insert("console", Item::Table(inner));
 }
 
 fn on_agent_exit(value: OnAgentExit) -> Value {
@@ -472,15 +498,37 @@ mod tests {
                 lock_mode: true,
                 allow_loopback: Some(false),
                 on_agent_exit: Some(OnAgentExit::Release),
+                console: None,
             },
         );
+        let mut console = ProtectedApp::new(
+            "Gemini".into(),
+            r"C:\ProgramData\argus\console\gemini\node.exe".into(),
+        );
+        console.args = vec![r"C:\npm\gemini.js".into()];
+        console.console = Some(ConsoleApp {
+            command: "gemini".into(),
+            runtime: Some(r"C:\Program Files\nodejs\node.exe".into()),
+            venv: None,
+            in_terminal: false,
+        });
+        config.apps.insert(1, console);
         // `merge_into` itself verifies that the result reads back unchanged.
         let changed = config.merge_into(&example).unwrap();
         assert!(changed.starts_with("# Everything is local"), "{changed}");
         assert!(changed.contains("package = \"Vendor.App_8wekyb3d8bbwe!App\""));
+        assert!(
+            changed.contains("[app.console]\ncommand = \"gemini\""),
+            "{changed}"
+        );
         let restored = original.merge_into(&changed).unwrap();
         assert_eq!(Config::parse(&restored).unwrap(), original);
         assert!(!restored.lines().any(|line| line.starts_with("package")));
+        assert!(
+            !restored
+                .lines()
+                .any(|line| line.starts_with("[app.console]"))
+        );
     }
 
     #[test]

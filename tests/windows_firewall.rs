@@ -261,6 +261,7 @@ fn launched_apps_do_not_inherit_admin_rights() {
             args: vec!["/c".into(), format!("whoami /groups >{}", file.display())],
             working_dir: None,
             kill_with_agent: true,
+            console: None,
         })
         .unwrap();
     let pid = process.pid();

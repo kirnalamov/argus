@@ -6,6 +6,7 @@ pub mod lang;
 pub mod activity;
 pub mod backend;
 pub mod config;
+pub mod console;
 pub mod geo_sync;
 #[cfg(feature = "gui")]
 pub mod gui;

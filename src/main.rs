@@ -9,6 +9,9 @@ use argus::geo_sync::ExitLocator;
 use argus::lang::{self, Language};
 
 fn main() -> ExitCode {
+    // Started as the command of a console program, this only asks Argus for it.
+    #[cfg(windows)]
+    argus::windows_backend::run_if_command();
     lang::choose(Language::of_system());
     let args: Vec<_> = std::env::args().skip(1).collect();
     let args: Vec<_> = args.iter().map(String::as_str).collect();
@@ -16,6 +19,7 @@ fn main() -> ExitCode {
         ["check", path] => check(Path::new(path)),
         ["exit", path] => exit(Path::new(path)),
         ["run", path, ref apps @ ..] => run(Path::new(path), apps),
+        ["resolve", command] => resolve(command),
         _ => {
             eprintln!(
                 "{}",
@@ -33,6 +37,10 @@ fn main() -> ExitCode {
                 "{}",
                 argus::t!("                            protect until Ctrl+C and launch the apps")
             );
+            eprintln!(
+                "{}",
+                argus::t!("argus resolve <command>     show which program a terminal command runs")
+            );
             return ExitCode::from(2);
         }
     };
@@ -44,6 +52,44 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// Follows a command of the terminal to the program that really runs.
+fn resolve(command: &str) -> Result<bool, Box<dyn std::error::Error>> {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let extensions = std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into());
+    #[cfg(windows)]
+    let skip: Vec<_> = argus::windows_backend::console::commands_folder()
+        .into_iter()
+        .collect();
+    #[cfg(not(windows))]
+    let skip = Vec::new();
+    let search = argus::console::Search {
+        path: &path,
+        extensions: &extensions,
+        skip: &skip,
+    };
+    let resolved = search.resolve(command)?;
+    for file in &resolved.chain {
+        println!("  {}", file.display());
+    }
+    let line: Vec<String> = std::iter::once(resolved.program.display().to_string())
+        .chain(resolved.args.iter().cloned())
+        .collect();
+    println!("{}", argus::tf!("runs: {}", line.join(" ")));
+    if let Some(runtime) = resolved.runtime {
+        println!(
+            "{}",
+            argus::tf!(
+                "interpreter: {}, Argus gives the program a copy of its own",
+                runtime.name()
+            )
+        );
+    }
+    if let Some(venv) = &resolved.venv {
+        println!("{}", argus::tf!("virtual environment: {}", venv.display()));
+    }
+    Ok(true)
 }
 
 /// Also switches to the language that the settings ask for.
@@ -67,6 +113,8 @@ fn run(path: &Path, apps: &[&str]) -> Result<bool, Box<dyn std::error::Error>> {
     }
     let backend = argus::platform_backend()?.into();
     let supervisor = argus::supervisor::start(backend, config, Box::new(|| {}))?;
+    #[cfg(windows)]
+    argus::windows_backend::serve_console(supervisor.clone());
     let handle = supervisor.clone();
     if let Err(error) = argus::on_termination(move || handle.stop()) {
         // Without this, frozen apps would stay frozen after we are gone.

@@ -182,6 +182,8 @@ impl Controller {
         if let Some(hook) = &self.before_run {
             handle.set_before_run(hook.clone());
         }
+        #[cfg(windows)]
+        crate::windows_backend::serve_console(handle.clone());
         *self.running.lock().unwrap_or_else(PoisonError::into_inner) = Some(handle);
         Ok(())
     }
@@ -236,6 +238,8 @@ fn stop(running: &Running) {
         .unwrap_or_else(PoisonError::into_inner)
         .take();
     if let Some(handle) = handle {
+        #[cfg(windows)]
+        crate::windows_backend::stop_serving_console();
         handle.stop();
     }
 }

@@ -8,14 +8,15 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Condvar, Mutex, PoisonError, RwLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::backend::{
-    BackendError, BackendEvent, FilterPolicy, ImageRules, ProcessId, Result, RunningProcess,
-    SecurePath, SecurityBackend, Subscription, secure_launch,
+    BackendError, BackendEvent, ConsoleLaunch, FilterPolicy, ImageRules, ProcessId, Result,
+    RunningProcess, SecurePath, SecurityBackend, Subscription, secure_launch, secure_launch_with,
 };
 use crate::config::{self, Config, OnWrongExit, ProtectedApp, SecureRoute};
 use crate::geo_sync::ExitLocation;
@@ -160,8 +161,31 @@ pub type BeforeRun = Arc<dyn Fn() + Send + Sync>;
 
 type CheckResult = Result<Option<ExitLocation>, CheckError>;
 
+/// A command typed in a terminal that asks for its program.
+pub struct ConsoleRequest {
+    /// As `console.command` in the settings.
+    pub command: String,
+    pub launch: ConsoleLaunch,
+    pub reply: Sender<ConsoleReply>,
+    /// Set once the command is gone, for example after Ctrl+C.
+    pub cancelled: Arc<AtomicBool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConsoleReply {
+    /// Not yet safe to start, for the reason given.
+    Waiting(String),
+    Started {
+        pid: ProcessId,
+        /// For the command to wait on, as one of its handles.
+        handle: Option<u64>,
+    },
+    Failed(String),
+}
+
 enum Event {
     Backend(BackendEvent),
+    Console(Box<ConsoleRequest>),
     Checked(u64, CheckResult),
     Pause,
     Resume,
@@ -188,6 +212,12 @@ impl SupervisorHandle {
     /// Starts an app as soon as that is safe.
     pub fn launch(&self, app: &str) {
         self.send(Event::Launch(app.to_owned()));
+    }
+
+    /// Starts the program of a command typed in a terminal as soon as that is safe.
+    /// Returns false if this supervisor has stopped.
+    pub fn launch_console(&self, request: ConsoleRequest) -> bool {
+        self.events.send(Event::Console(Box::new(request))).is_ok()
     }
 
     /// Stops protecting: resumes apps, lifts all rules and restores the time zone
@@ -343,6 +373,7 @@ struct Supervisor {
     /// Frozen although allowed to run, because a frozen app started them.
     collateral: HashSet<ProcessId>,
     launches: Vec<String>,
+    console_launches: Vec<ConsoleRequest>,
 
     checks_started: u64,
     /// The only check whose result still counts.
@@ -417,6 +448,7 @@ impl Supervisor {
             logged: BTreeMap::new(),
             collateral: HashSet::new(),
             launches: Vec::new(),
+            console_launches: Vec::new(),
             checks_started: 0,
             current_check: None,
             last_check: None,
@@ -435,6 +467,8 @@ impl Supervisor {
     fn take_control(&mut self) -> Result<()> {
         // An unusable path is reported by the first evaluation.
         self.route = self.find_route().ok().flatten();
+        // Before the filters, which need the copies of interpreters to exist.
+        self.prepare_console();
         // The first step, because it fails if another agent is running. That one's
         // time zone sync must not be undone.
         self.apply(false)?;
@@ -520,6 +554,7 @@ impl Supervisor {
                     self.launches.push(app);
                 }
             }
+            Event::Console(request) => self.queue_console(*request),
             Event::Reload(config, check) => self.reload(*config, check),
             Event::BeforeRun(hook) => self.before_run = Some(hook),
             Event::Stop => return false,
@@ -552,6 +587,10 @@ impl Supervisor {
             self.readjust();
         }
         self.freeze();
+        // New processes of console programs wait for this point: covered by the
+        // filters and, if they must be, frozen.
+        let seen: Vec<_> = self.processes.iter().map(|p| p.pid).collect();
+        self.backend.release_held(&seen);
         self.thaw_allowed();
         self.log_access();
         self.start_due_check();
@@ -1141,6 +1180,7 @@ impl Supervisor {
             || config.verification != self.config.verification;
         let unsync = config.geo_sync.is_none() && self.synced.is_some();
         self.config = config;
+        self.prepare_console();
         self.backend.set_home(self.config.home.as_ref());
         self.check = check;
         log::info!("{}", t!("settings applied"));
@@ -1190,6 +1230,98 @@ impl Supervisor {
         }
     }
 
+    fn console_app(&self, command: &str) -> Option<&ProtectedApp> {
+        self.config.apps.iter().find(|app| {
+            app.console
+                .as_ref()
+                .is_some_and(|console| console.in_terminal && console.command == command)
+        })
+    }
+
+    fn queue_console(&mut self, request: ConsoleRequest) {
+        let Some(app) = self.console_app(&request.command) else {
+            let text = tf!(
+                "Argus protects no program with the command “{}”",
+                request.command
+            );
+            let _ = request.reply.send(ConsoleReply::Failed(text));
+            return;
+        };
+        let wrong_exit = self.access(app) == Access::WrongExitFrozen;
+        if !self.is_open() || wrong_exit {
+            let reason = if wrong_exit {
+                t!("the exit to the internet is not one this program may use").to_owned()
+            } else {
+                self.status.to_string()
+            };
+            let app = &app.name;
+            log::info!("{}", tf!("{app}: will start as soon as it is safe", app));
+            let _ = request.reply.send(ConsoleReply::Waiting(reason));
+        }
+        self.console_launches.push(request);
+    }
+
+    fn launch_console_waiting(&mut self, path: &SecurePath) {
+        for request in std::mem::take(&mut self.console_launches) {
+            if request.cancelled.load(Ordering::Relaxed) {
+                continue;
+            }
+            let Some(app) = self.console_app(&request.command) else {
+                let text = tf!(
+                    "Argus protects no program with the command “{}”",
+                    request.command
+                );
+                let _ = request.reply.send(ConsoleReply::Failed(text));
+                continue;
+            };
+            if self.access(app) == Access::WrongExitFrozen {
+                self.console_launches.push(request);
+                continue;
+            }
+            let name = app.name.clone();
+            let launch = request.launch.clone();
+            match secure_launch_with(&*self.backend, &self.config, app, path, Some(launch)) {
+                Ok(launched) => {
+                    let pid = launched.pid;
+                    log::info!(
+                        "{}",
+                        tf!("{name}: started from a terminal (process {pid})", name, pid)
+                    );
+                    let _ = request.reply.send(ConsoleReply::Started {
+                        pid,
+                        handle: launched.parent_handle,
+                    });
+                    self.list_processes();
+                }
+                Err(BackendError::PathDown) => self.console_launches.push(request),
+                Err(error) => {
+                    log::error!(
+                        "{}",
+                        tf!("{name}: could not be started: {error}", name, error)
+                    );
+                    let _ = request.reply.send(ConsoleReply::Failed(error.to_string()));
+                }
+            }
+        }
+    }
+
+    /// A failure leaves the copies made earlier, which still work.
+    fn prepare_console(&self) {
+        if !self.config.apps.iter().any(|app| app.console.is_some()) {
+            // Takes out commands and blocks of console programs removed meanwhile.
+            if let Err(error) = self.backend.prepare_console(&self.config) {
+                log::debug!("{error}");
+            }
+            return;
+        }
+        if let Err(error) = self.backend.prepare_console(&self.config) {
+            log::error!(
+                "{}",
+                tf!("could not prepare the console programs: {error}", error)
+            );
+        }
+    }
+
     fn launch_waiting(&mut self) {
         if !self.is_open() {
             return;
@@ -1197,9 +1329,12 @@ impl Supervisor {
         let Some((path, _)) = self.route.clone() else {
             return;
         };
-        if !self.launches.is_empty() {
+        self.console_launches
+            .retain(|request| !request.cancelled.load(Ordering::Relaxed));
+        if !self.launches.is_empty() || !self.console_launches.is_empty() {
             self.prepare_run();
         }
+        self.launch_console_waiting(&path);
         for name in std::mem::take(&mut self.launches) {
             let Some(app) = self.config.apps.iter().find(|app| app.name == name) else {
                 log::error!("{}", tf!("there is no protected app “{name}”", name));
@@ -1273,7 +1408,11 @@ impl Supervisor {
                     name: app.name.clone(),
                     run,
                     access: self.access(app),
-                    waiting: self.launches.contains(&app.name),
+                    waiting: self.launches.contains(&app.name)
+                        || app.console.as_ref().is_some_and(|console| {
+                            let mut requests = self.console_launches.iter();
+                            requests.any(|request| request.command == console.command)
+                        }),
                     found: found.map(|(image, _)| image.clone()).collect(),
                 }
             })

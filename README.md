@@ -29,6 +29,9 @@ newer version. Both can be switched off.
   out, and nothing has to react first.
 - **Freezing.** While there is no protection, a program is paused and loses nothing.
 - **Allowed exits.** A program can be limited to certain IP addresses or to a country.
+- **Console programs**, such as `gemini`, `claude`, `aider` or `npm`: you add the command,
+  and typing it in a terminal starts the program under protection, in the same window.
+  Each one can have rules of its own, even when they all run on Node.js or Python.
 - **Time zone and region** of Windows follow the country of the exit, and come back when
   you switch protection off.
 - **Windows Firewall in plain words.** What each program is allowed to do, ready-made
@@ -137,7 +140,9 @@ by hand.
 
 Windows settings → Apps → Installed apps → Argus → Uninstall. Argus first resumes the
 programs and gives Windows its time zone and region back. The settings and the firewall
-rules you made in Argus stay, unless you switch on their removal in the same window.
+rules you made in Argus stay, unless you switch on their removal in the same window. The
+commands of console programs, their entry in PATH and the rule that keeps their copies
+offline are always removed; the copies themselves go with the settings.
 
 ### Starting with Windows
 
@@ -145,6 +150,38 @@ The switch is in the installer, and in the settings under “Startup”. Argus c
 in the Task Scheduler and starts when you sign in, without a window and without asking for
 rights. The task starts the copy in `C:\Program Files\Argus`, which ordinary programs
 cannot replace to gain administrator rights that way.
+
+### Console programs
+
+“Add an app” → “Console program…”, type the command as you would in a terminal and press
+“Find”. Argus follows it through the wrappers of npm, pnpm, pip, pipx, uv and Scoop to the
+program that really runs, and shows the way.
+
+- A program of its own, such as `claude.exe`, is protected by its path, like any other.
+- A program for **Node.js, Bun, Deno or Python** runs in an interpreter that other scripts
+  share. Argus gives it a copy of the interpreter of its own in
+  `%ProgramData%\argus\console\<command>`, so its rules touch nothing else. That copy has
+  no network at all while Argus is not running; this rule stays in Windows until Argus is
+  removed. When the interpreter is updated, Argus renews the copy.
+- With “Start it with the command in a terminal”, Argus puts
+  `%ProgramData%\argus\bin` first in the PATH of the system, so that no copy of the
+  program installed for all users, such as `npm` from the Node.js installer, comes before
+  it. Only administrators can change that folder. The command there asks the running Argus to
+  start the program, as a child of the terminal, with its arguments, folder and environment,
+  and returns its exit code. While Argus is not running, the command says so and fails.
+  Terminals that were open before need to be opened again. A terminal with administrator
+  rights is refused.
+- The PATH of the system is the same for everyone. Other users of the computer, services
+  and scheduled tasks that run the command reach Argus too and are refused; they can
+  still start the program by its full path.
+- New processes that a console program starts wait from their first moment until Argus has
+  put its rules on them.
+
+`argus resolve <command>` in the console version shows the same way without adding anything.
+
+Not covered: starting the original interpreter yourself, as in `node path\to\cli.js`;
+aliases of Microsoft Store apps; programs installed through Volta; interpreters other than
+those above, such as Java or Ruby.
 
 ### Where things are kept
 
@@ -155,6 +192,8 @@ cannot replace to gain administrator rights that way.
 | Former time zone and region | `%LOCALAPPDATA%\argus\environment.toml` |
 | The installed program | `C:\Program Files\Argus\Argus.exe` |
 | A downloaded update, until it has installed itself | `%ProgramData%\argus\update\Argus.exe` |
+| Copies of interpreters for console programs | `%ProgramData%\argus\console\` |
+| Commands of console programs | `%ProgramData%\argus\bin\`, first in the PATH of the system |
 
 The traffic files hold no addresses or websites: only the amount for every half hour, and
 in the second one the paths of the programs. Counting by app works while Argus runs with

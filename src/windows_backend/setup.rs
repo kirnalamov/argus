@@ -175,6 +175,10 @@ pub fn remove(with_settings: bool) -> Result<()> {
     crate::platform_backend()?.restore_environment()?;
     autostart::delete_task()?;
     delete_file(&shortcut()?)?;
+    // Commands of console programs would fail without Argus, and their copies
+    // would stay cut off.
+    super::console::remove_commands()?;
+    super::wfp::remove_guards()?;
     if with_settings {
         remove_settings()?;
     }

@@ -31,6 +31,7 @@ fn cmd(script: String, kill_with_agent: bool) -> LaunchSpec {
         args: vec!["/c".into(), script],
         working_dir: None,
         kill_with_agent,
+        console: None,
     }
 }
 
@@ -109,6 +110,7 @@ fn batch_files_are_refused() {
         args: vec![],
         working_dir: None,
         kill_with_agent: false,
+        console: None,
     };
     let result = backend().spawn_suspended(&spec);
     assert!(matches!(result, Err(BackendError::ImageMismatch { .. })));
@@ -239,4 +241,107 @@ fn filtering_without_admin_rights_is_reported() {
         matches!(result, Err(BackendError::InsufficientPrivileges(_))),
         "{result:?}"
     );
+}
+
+/// The program of a command typed in a terminal runs as the child of the command,
+/// with its output, environment, folder and arguments as typed.
+#[test]
+fn a_console_launch_runs_as_a_child_of_the_command() {
+    use std::io::Read;
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+
+    use argus::backend::ConsoleLaunch;
+    use windows_sys::Win32::Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation};
+    use windows_sys::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject};
+
+    let (mut reader, writer) = std::io::pipe().unwrap();
+    // SAFETY: a valid handle of this process.
+    unsafe {
+        SetHandleInformation(
+            writer.as_raw_handle(),
+            HANDLE_FLAG_INHERIT,
+            HANDLE_FLAG_INHERIT,
+        )
+    };
+    let output = writer.as_raw_handle() as u64;
+    let folder = tempfile::tempdir().unwrap();
+    let mut environment: Vec<(String, String)> = std::env::vars().collect();
+    environment.push(("ARGUS_PROBE".into(), "42".into()));
+    let spec = LaunchSpec {
+        console: Some(ConsoleLaunch {
+            parent: std::process::id(),
+            parent_created: argus::windows_backend::creation_time(std::process::id()).unwrap(),
+            stdio: [0, output, output],
+            environment,
+            working_dir: folder.path().to_owned(),
+            raw_args: r#"%ARGUS_PROBE% "two  words" & cd & exit 7"#.into(),
+        }),
+        ..cmd("echo".into(), true)
+    };
+    let backend = backend();
+    let process = backend.spawn_suspended(&spec).unwrap();
+    let handle = process.parent_handle().expect("a handle to wait on");
+    process.resume().unwrap();
+    drop(writer);
+
+    // SAFETY: made for this process by the launch.
+    let child = unsafe { OwnedHandle::from_raw_handle(handle as _) };
+    let mut code = 0;
+    // SAFETY: a valid process handle with SYNCHRONIZE and query access.
+    unsafe {
+        WaitForSingleObject(child.as_raw_handle(), 10_000);
+        GetExitCodeProcess(child.as_raw_handle(), &raw mut code);
+    }
+    let mut text = String::new();
+    reader.read_to_string(&mut text).unwrap();
+    assert_eq!(code, 7, "{text}");
+    let mut lines = text.lines();
+    assert_eq!(lines.next(), Some(r#"42 "two  words" "#));
+    let name = folder
+        .path()
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .to_lowercase();
+    assert!(
+        lines.next().unwrap().to_lowercase().ends_with(&name),
+        "{text}"
+    );
+}
+
+/// Processes of console programs wait from their first moment until the agent has
+/// seen them and lets them go.
+#[test]
+fn new_processes_of_console_programs_are_held() {
+    use argus::backend::ConsoleLaunch;
+
+    let (dir, file) = temp_file();
+    let backend = backend();
+    let _watch = backend.watch(Box::new(|_: BackendEvent| {})).unwrap();
+    let spec = LaunchSpec {
+        console: Some(ConsoleLaunch {
+            parent: std::process::id(),
+            parent_created: argus::windows_backend::creation_time(std::process::id()).unwrap(),
+            stdio: [0; 3],
+            environment: std::env::vars().collect(),
+            working_dir: dir.path().to_owned(),
+            raw_args: format!("x>\"{}\"", file.display()),
+        }),
+        ..cmd("echo".into(), true)
+    };
+    let process = backend.spawn_suspended(&spec).unwrap();
+    let pid = process.pid();
+    process.resume().unwrap();
+    sleep(Duration::from_millis(1500));
+    assert!(is_running(&backend, pid));
+    assert!(!file.exists(), "ran before it was let go");
+    backend.release_held(&[pid + 1]);
+    sleep(Duration::from_millis(500));
+    assert!(!file.exists(), "let go although not seen");
+    backend.release_held(&[pid]);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !file.exists() && Instant::now() < deadline {
+        sleep(Duration::from_millis(50));
+    }
+    assert!(file.exists());
 }

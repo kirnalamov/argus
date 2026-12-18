@@ -5,14 +5,39 @@ use std::path::PathBuf;
 use eframe::egui::{self, FontId, Rect, RichText, ScrollArea, Ui, pos2, vec2};
 
 use super::{Action, Dashboard, entry, file_name, pick_program};
-use crate::config::{Config, ProtectedApp, same_image};
+use crate::config::{Config, ConsoleApp, ProtectedApp, same_image};
+use crate::console::{Resolved, command_name, is_valid_command};
 use crate::gui::catalog::Program;
 use crate::gui::theme::{self, GREEN, MUTED, TEXT};
 
 const TILE: egui::Vec2 = vec2(236.0, 76.0);
 
+/// A program of the terminal being chosen.
+pub struct ConsoleForm {
+    command: String,
+    /// What the command was found to run, for the command it was looked up for.
+    found: Option<(String, Result<Resolved, String>)>,
+    in_terminal: bool,
+    error: Option<String>,
+}
+
+impl Default for ConsoleForm {
+    fn default() -> Self {
+        Self {
+            command: String::new(),
+            found: None,
+            in_terminal: true,
+            error: None,
+        }
+    }
+}
+
 impl Dashboard {
     pub(super) fn catalog(&mut self, ui: &mut Ui, config: &Config, actions: &mut Vec<Action>) {
+        if self.console_form.is_some() {
+            self.console_catalog(ui, config, actions);
+            return;
+        }
         theme::row(
             ui,
             |ui| {
@@ -24,6 +49,9 @@ impl Dashboard {
             |ui| {
                 if !config.apps.is_empty() && ui.add(theme::quiet(t!("Cancel"))).clicked() {
                     self.adding = false;
+                }
+                if ui.add(theme::quiet(t!("Console program…"))).clicked() {
+                    self.console_form = Some(ConsoleForm::default());
                 }
                 if ui.add(theme::quiet(t!("Choose a file…"))).clicked()
                     && let Some(path) = pick_program(t!("Choose a program"))
@@ -165,6 +193,196 @@ impl Dashboard {
         config.apps.push(app);
         actions.push(Action::Commit(Box::new(config)));
     }
+}
+
+impl Dashboard {
+    /// A program that a command in a terminal starts, such as `gemini` or `aider`.
+    fn console_catalog(&mut self, ui: &mut Ui, config: &Config, actions: &mut Vec<Action>) {
+        let Some(mut form) = self.console_form.take() else {
+            return;
+        };
+        let mut close = false;
+        theme::row(
+            ui,
+            |ui| {
+                ui.label(theme::title(t!(
+                    "Which console program should be protected?"
+                )));
+                ui.label(theme::muted(t!(
+                    "Type the command that starts it in a terminal. Argus follows it to the program that really runs. A program for Node.js or Python gets a copy of the interpreter of its own, so the rules do not touch other scripts."
+                )));
+            },
+            |ui| {
+                if ui.add(theme::quiet(t!("Back"))).clicked() {
+                    close = true;
+                }
+            },
+        );
+        ui.add_space(8.0);
+        let mut find = false;
+        ui.horizontal(|ui| {
+            let field = egui::TextEdit::singleline(&mut form.command)
+                .hint_text("gemini")
+                .desired_width(260.0)
+                .font(egui::TextStyle::Monospace);
+            let response = ui.add(field);
+            find = response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            find |= ui.add(theme::quiet(t!("Find"))).clicked();
+        });
+        if find {
+            let command = form.command.trim().to_owned();
+            form.error = None;
+            form.found = Some((command.clone(), resolve(&command)));
+        }
+        let current = form.command.trim().to_owned();
+        if let Some((command, found)) = &form.found
+            && *command == current
+        {
+            ui.add_space(8.0);
+            match found {
+                Err(error) => {
+                    ui.label(RichText::new(error).color(theme::RED));
+                }
+                Ok(resolved) => {
+                    let mut protect = false;
+                    theme::card(ui, |ui| {
+                        protect = show_resolved(ui, resolved, &mut form.in_terminal);
+                    });
+                    if protect {
+                        match self.protect_console(
+                            config,
+                            command,
+                            resolved,
+                            form.in_terminal,
+                            actions,
+                        ) {
+                            Ok(()) => close = true,
+                            Err(error) => form.error = Some(error),
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(error) = &form.error {
+            ui.label(RichText::new(error).color(theme::RED));
+        }
+        if !close {
+            self.console_form = Some(form);
+        }
+    }
+
+    fn protect_console(
+        &mut self,
+        config: &Config,
+        command: &str,
+        resolved: &Resolved,
+        in_terminal: bool,
+        actions: &mut Vec<Action>,
+    ) -> Result<(), String> {
+        let command = command_name(command);
+        if !is_valid_command(&command) {
+            return Err(tf!(
+                "“{}” cannot be the name of a command: use only Latin letters, digits, “-”, “_” and “.”",
+                command
+            ));
+        }
+        let known = config.apps.iter().find(|app| {
+            app.console
+                .as_ref()
+                .is_some_and(|console| console.command == command)
+        });
+        if let Some(app) = known {
+            self.select(&app.name);
+            self.adding = false;
+            return Ok(());
+        }
+        let path = match resolved.runtime {
+            #[cfg(windows)]
+            Some(_) => crate::windows_backend::console::make_copy(
+                &command,
+                &resolved.program,
+                resolved.venv.as_deref(),
+            )
+            .map_err(|error| error.to_string())?,
+            #[cfg(not(windows))]
+            Some(_) => return Err(t!("copies of interpreters need Windows").into()),
+            None => resolved.program.clone(),
+        };
+        let mut app = ProtectedApp::new(free_name(config, &command), path);
+        app.args = resolved.args.clone();
+        app.console = Some(ConsoleApp {
+            command,
+            runtime: resolved.runtime.map(|_| resolved.program.clone()),
+            venv: resolved.venv.clone(),
+            in_terminal,
+        });
+        self.select(&app.name);
+        self.adding = false;
+        let mut config = config.clone();
+        config.apps.push(app);
+        actions.push(Action::Commit(Box::new(config)));
+        Ok(())
+    }
+}
+
+/// Looks the command up as a terminal of this user would.
+fn resolve(command: &str) -> Result<Resolved, String> {
+    if command.is_empty() {
+        return Err(t!("Type a command first.").into());
+    }
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let extensions = std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into());
+    #[cfg(windows)]
+    let skip: Vec<PathBuf> = crate::windows_backend::console::commands_folder()
+        .into_iter()
+        .collect();
+    #[cfg(not(windows))]
+    let skip: Vec<PathBuf> = Vec::new();
+    let search = crate::console::Search {
+        path: &path,
+        extensions: &extensions,
+        skip: &skip,
+    };
+    search.resolve(command).map_err(|error| error.to_string())
+}
+
+/// Returns whether "Protect" was clicked.
+fn show_resolved(ui: &mut Ui, resolved: &Resolved, in_terminal: &mut bool) -> bool {
+    ui.label(theme::muted(t!("The command leads through")));
+    for file in &resolved.chain {
+        ui.label(
+            RichText::new(format!("→ {}", file.display()))
+                .monospace()
+                .size(12.5),
+        );
+    }
+    ui.add_space(4.0);
+    let line = std::iter::once(resolved.program.display().to_string())
+        .chain(resolved.args.iter().cloned())
+        .collect::<Vec<_>>()
+        .join(" ");
+    ui.label(theme::muted(t!("What really runs")));
+    ui.label(RichText::new(line).monospace().size(12.5).color(TEXT));
+    if let Some(runtime) = resolved.runtime {
+        ui.add_space(4.0);
+        ui.label(theme::muted(tf!(
+            "This program runs in {}. Argus gives it a copy of the interpreter of its own. Without Argus running, the copy has no network.",
+            runtime.name()
+        )));
+    }
+    ui.add_space(6.0);
+    theme::switch(
+        ui,
+        in_terminal,
+        t!("Start it with the command in a terminal"),
+    );
+    if *in_terminal {
+        ui.label(theme::muted(t!(
+            "Argus puts its own command first in the PATH of the system. It asks Argus to start the program, and fails while Argus is not running. Other users of this computer get the same command and are refused. Terminals that are already open need to be opened again."
+        )));
+    }
+    ui.add_space(8.0);
+    ui.add(theme::primary(t!("Protect"))).clicked()
 }
 
 fn free_name(config: &Config, name: &str) -> String {

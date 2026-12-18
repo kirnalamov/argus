@@ -445,6 +445,29 @@ pub struct ProtectedApp {
     /// These override `policy` if set.
     pub allow_loopback: Option<bool>,
     pub on_agent_exit: Option<OnAgentExit>,
+
+    /// Set for a program that is started by a command in a terminal.
+    pub console: Option<ConsoleApp>,
+}
+
+/// A program of the terminal. `path` is the executable that really runs: the
+/// program itself, or a copy of its interpreter that Argus keeps for it alone.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConsoleApp {
+    /// What is typed in the terminal, in lower case and without an extension.
+    pub command: String,
+    /// The interpreter that `path` is a copy of. `None` for a program of its own.
+    pub runtime: Option<PathBuf>,
+    /// The Python virtual environment whose packages the program uses.
+    pub venv: Option<PathBuf>,
+    /// Whether the command in a terminal starts the protected program.
+    #[serde(default = "yes")]
+    pub in_terminal: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
@@ -497,6 +520,7 @@ impl ProtectedApp {
             lock_mode: false,
             allow_loopback: None,
             on_agent_exit: None,
+            console: None,
         }
     }
 
@@ -526,6 +550,24 @@ impl ProtectedApp {
         }
         if let Some(package) = &self.package {
             validate_aumid(package)?;
+        }
+        if let Some(console) = &self.console {
+            if self.package.is_some() {
+                return Err(
+                    t!("an app from the Microsoft Store cannot be a console program").into(),
+                );
+            }
+            if !crate::console::is_valid_command(&console.command) {
+                return Err(tf!(
+                    "“{}” cannot be the name of a command: use only Latin letters, digits, “-”, “_” and “.”",
+                    console.command
+                ));
+            }
+            for path in console.runtime.iter().chain(&console.venv) {
+                if !path.is_absolute() {
+                    return Err(tf!("“{}” is not a full path", path.display()));
+                }
+            }
         }
         for saved in &self.allowed_ips {
             if let Some(country) = &saved.country {
@@ -717,6 +759,12 @@ impl Config {
             }
             app.validate()
                 .map_err(|e| tf!("app “{}”: {e}", app.name, e))?;
+            if let Some(console) = &app.console {
+                let earlier = self.apps[..index].iter().filter_map(|a| a.console.as_ref());
+                if earlier.clone().any(|c| c.command == console.command) {
+                    return Err(tf!("the command “{}” is used twice", console.command));
+                }
+            }
         }
         if let SecureRoute::Proxy(proxy) = &self.route {
             let process = &proxy.process;

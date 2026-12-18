@@ -20,12 +20,15 @@ use windows_sys::Win32::System::IO::{
 use windows_sys::Win32::System::SystemServices::JOB_OBJECT_MSG_NEW_PROCESS;
 use windows_sys::Win32::System::Threading::INFINITE;
 
+use super::process::Held;
 use super::{last_error, os_error};
-use crate::backend::{BackendError, BackendEvent, Notify, Result};
+use crate::backend::{BackendError, BackendEvent, Notify, ProcessId, Result};
 
 /// The key under which job objects report to the completion port.
 pub const JOB_KEY: usize = 1;
 const STOP_KEY: usize = 2;
+/// The same for jobs whose new processes are held until the filters cover them.
+pub const HOLD_KEY: usize = 3;
 
 pub struct Watch {
     // Dropped in this order: both stop calling `_notify` before it is freed.
@@ -36,11 +39,11 @@ pub struct Watch {
 
 impl Watch {
     /// `port` receives the messages of all job objects.
-    pub fn new(notify: Notify, port: Arc<OwnedHandle>) -> Result<Self> {
+    pub fn new(notify: Notify, port: Arc<OwnedHandle>, held: Arc<Held>) -> Result<Self> {
         let notify = Arc::new(notify);
         Ok(Self {
             _network: Registrations::new(&notify)?,
-            _processes: ProcessWatch::new(notify.clone(), port)?,
+            _processes: ProcessWatch::new(notify.clone(), port, held)?,
             _notify: notify,
         })
     }
@@ -142,15 +145,20 @@ struct ProcessWatch {
 }
 
 impl ProcessWatch {
-    fn new(notify: Arc<Notify>, port: Arc<OwnedHandle>) -> Result<Self> {
+    fn new(notify: Arc<Notify>, port: Arc<OwnedHandle>, held: Arc<Held>) -> Result<Self> {
         let source = port.clone();
         let thread = thread::Builder::new()
             .name("process-events".into())
             .spawn(move || {
-                while let Some((key, message)) = next_message(&source) {
+                while let Some((key, message, detail)) = next_message(&source) {
                     match key {
                         STOP_KEY => break,
                         JOB_KEY if message == JOB_OBJECT_MSG_NEW_PROCESS => {
+                            notify(BackendEvent::ProcessStarted);
+                        }
+                        HOLD_KEY if message == JOB_OBJECT_MSG_NEW_PROCESS => {
+                            // Before anything else: the process runs meanwhile.
+                            held.hold(detail as ProcessId);
                             notify(BackendEvent::ProcessStarted);
                         }
                         _ => {}
@@ -181,8 +189,9 @@ impl Drop for ProcessWatch {
     }
 }
 
-/// Waits for a message. `None` if the port is unusable.
-fn next_message(port: &OwnedHandle) -> Option<(usize, u32)> {
+/// Waits for a message: its key, its kind and, for jobs, the process id. `None` if
+/// the port is unusable.
+fn next_message(port: &OwnedHandle) -> Option<(usize, u32, usize)> {
     let mut message = 0;
     let mut key = 0;
     // For job messages this is a process ID and not a pointer.
@@ -197,5 +206,5 @@ fn next_message(port: &OwnedHandle) -> Option<(usize, u32)> {
             INFINITE,
         )
     };
-    (ok != 0).then_some((key, message))
+    (ok != 0).then_some((key, message, detail.addr()))
 }
