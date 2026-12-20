@@ -6,6 +6,7 @@ mod countries;
 mod firewall;
 mod overview;
 mod processes;
+mod quit;
 mod settings;
 mod update;
 mod usage;
@@ -15,6 +16,7 @@ pub use apps::NewIp;
 pub use firewall::{Filter, FirewallUi};
 pub use overview::OverviewUi;
 pub(super) use overview::power_button;
+pub(super) use quit::running_apps;
 pub use settings::DesktopUi;
 pub use usage::UsageUi;
 
@@ -111,6 +113,9 @@ pub(super) fn describe(state: &AgentState, app: Option<&AppState>) -> (&'static 
         return (t!("Not protected"), MUTED);
     };
     let is_open = matches!(state.status, Status::Protected | Status::Locked);
+    if !app.outside.is_empty() {
+        return (t!("Started past Argus, without protection"), RED);
+    }
     match (app.run, app.access) {
         (AppRun::Frozen, Access::WrongExitFrozen) if is_open => (t!("Frozen: another IP"), RED),
         (AppRun::Frozen, _) if state.status == Status::Checking => {
@@ -127,6 +132,9 @@ pub(super) fn describe(state: &AgentState, app: Option<&AppState>) -> (&'static 
             (t!("Waiting for the right IP"), AMBER)
         }
         (AppRun::Stopped, _) if app.waiting => (t!("Waiting for the tunnel"), AMBER),
+        (AppRun::Stopped, _) if app.in_terminal => {
+            (t!("Waiting for its command in a terminal"), MUTED)
+        }
         (AppRun::Stopped, _) => (t!("Not running"), MUTED),
     }
 }
@@ -321,6 +329,7 @@ impl Dashboard {
                 self.head.turn(&ctx, look);
                 self.show_tips(&ctx);
                 self.show_app_processes(&ctx, &state);
+                self.show_quit(&ctx, &state);
             }
         }
     }

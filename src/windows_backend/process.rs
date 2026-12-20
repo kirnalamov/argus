@@ -58,6 +58,25 @@ use crate::config::fold_case;
 unsafe extern "system" {
     fn NtSuspendProcess(process: HANDLE) -> i32;
     fn NtResumeProcess(process: HANDLE) -> i32;
+    fn NtQueryInformationProcess(
+        process: HANDLE,
+        class: u32,
+        information: *mut std::ffi::c_void,
+        length: u32,
+        returned: *mut u32,
+    ) -> i32;
+}
+
+/// `ProcessCommandLineInformation`, available since Windows 8.1. It needs no more
+/// than `PROCESS_QUERY_LIMITED_INFORMATION`.
+const PROCESS_COMMAND_LINE: u32 = 60;
+
+/// `UNICODE_STRING`.
+#[repr(C)]
+struct UnicodeString {
+    length: u16,
+    maximum: u16,
+    buffer: *const u16,
 }
 
 /// How long a process may take to finish its exit.
@@ -1063,6 +1082,116 @@ fn quote(arg: &str) -> String {
 
 /// All processes as `(pid, parent pid)`.
 fn snapshot() -> Result<Vec<(ProcessId, ProcessId)>> {
+    let entries = entries()?;
+    Ok(entries
+        .iter()
+        .map(|entry| (entry.th32ProcessID, entry.th32ParentProcessID))
+        .collect())
+}
+
+/// Processes of the interpreter `runtime` that run `script`.
+pub fn running_script(runtime: &Path, script: &Path) -> Vec<ProcessId> {
+    let Some(name) = runtime
+        .file_name()
+        .map(|name| fold_case(&name.to_string_lossy()))
+    else {
+        return Vec::new();
+    };
+    let Ok(entries) = entries() else {
+        return Vec::new();
+    };
+    entries
+        .iter()
+        .filter(|entry| {
+            let length = entry.szExeFile.iter().position(|&c| c == 0);
+            let file = &entry.szExeFile[..length.unwrap_or(entry.szExeFile.len())];
+            fold_case(&String::from_utf16_lossy(file)) == name
+        })
+        .map(|entry| entry.th32ProcessID)
+        .filter(|&pid| {
+            image_of(pid)
+                .ok()
+                .flatten()
+                .is_some_and(|i| same_path(&i, runtime))
+        })
+        .filter(|&pid| command_line_of(pid).is_some_and(|line| mentions(&line, script)))
+        .collect()
+}
+
+/// Whether a command line names `script`. Launchers write its path in many ways,
+/// with doubled or forward slashes, so the last three parts of it are compared.
+fn mentions(line: &str, script: &Path) -> bool {
+    let tidy = |text: &str| {
+        let text = fold_case(text).replace('/', "\\");
+        let mut tidy = String::with_capacity(text.len());
+        for c in text.chars() {
+            if !(c == '\\' && tidy.ends_with('\\')) {
+                tidy.push(c);
+            }
+        }
+        tidy
+    };
+    let parts: Vec<String> = script
+        .components()
+        .filter_map(|part| match part {
+            std::path::Component::Normal(part) => Some(part.to_string_lossy().into_owned()),
+            _ => None,
+        })
+        .collect();
+    if parts.is_empty() {
+        return false;
+    }
+    let start = parts.len().saturating_sub(3);
+    let tail = tidy(&parts[start..].join("\\"));
+    tidy(line).contains(&tail)
+}
+
+/// The command line of a process, if it may be read.
+fn command_line_of(pid: ProcessId) -> Option<String> {
+    let process = open_process(pid, PROCESS_QUERY_LIMITED_INFORMATION).ok()??;
+    let mut needed = 0;
+    // SAFETY: a query with no buffer only reports the size it needs.
+    unsafe {
+        NtQueryInformationProcess(
+            process.as_raw_handle(),
+            PROCESS_COMMAND_LINE,
+            null_mut(),
+            0,
+            &raw mut needed,
+        )
+    };
+    if (needed as usize) < size_of::<UnicodeString>() {
+        return None;
+    }
+    // In pieces of eight bytes, which aligns it for the structure.
+    let mut buffer = vec![0u64; (needed as usize).div_ceil(8)];
+    let length = u32::try_from(buffer.len() * 8).ok()?;
+    // SAFETY: `buffer` is writable for `length` bytes and suitably aligned.
+    let status = unsafe {
+        NtQueryInformationProcess(
+            process.as_raw_handle(),
+            PROCESS_COMMAND_LINE,
+            buffer.as_mut_ptr().cast(),
+            length,
+            &raw mut needed,
+        )
+    };
+    if status < 0 {
+        return None;
+    }
+    // SAFETY: on success the buffer starts with the string, whose characters follow
+    // it inside the same buffer.
+    let text = unsafe {
+        let string = &*buffer.as_ptr().cast::<UnicodeString>();
+        if string.buffer.is_null() {
+            return None;
+        }
+        std::slice::from_raw_parts(string.buffer, usize::from(string.length) / 2)
+    };
+    Some(String::from_utf16_lossy(text))
+}
+
+fn entries() -> Result<Vec<PROCESSENTRY32W>> {
     // SAFETY: no pointer arguments.
     let raw = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
     let snapshot = owned(raw).ok_or_else(|| last_error(t!("reading the list of processes")))?;
@@ -1077,7 +1206,7 @@ fn snapshot() -> Result<Vec<(ProcessId, ProcessId)>> {
         return Err(last_error(t!("reading the list of processes")));
     }
     while more != 0 {
-        processes.push((entry.th32ProcessID, entry.th32ParentProcessID));
+        processes.push(entry);
         // SAFETY: as above.
         more = unsafe { Process32NextW(snapshot.as_raw_handle(), &raw mut entry) };
     }
@@ -1220,6 +1349,32 @@ fn nt_error(context: &str, status: i32) -> BackendError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_command_line_of_a_process_can_be_read() {
+        let line = command_line_of(std::process::id()).unwrap();
+        let own = std::env::current_exe().unwrap();
+        assert!(mentions(&line, &own), "{line}");
+    }
+
+    #[test]
+    fn a_script_is_found_in_command_lines_however_its_path_is_written() {
+        let script =
+            Path::new(r"C:\Users\a\AppData\Roaming\npm\node_modules\@openai\codex\bin\codex.js");
+        assert!(mentions(
+            r#""C:\Program Files\nodejs\node.exe"  "C:\Users\a\AppData\Roaming\npm\\node_modules\@openai\codex\bin\codex.js" exec"#,
+            script
+        ));
+        assert!(mentions(
+            "node c:/users/a/appdata/roaming/npm/node_modules/@OpenAI/codex/bin/codex.js",
+            script
+        ));
+        assert!(!mentions(
+            r"node C:\Users\a\AppData\Roaming\npm\node_modules\other\bin\codex.js",
+            script
+        ));
+        assert!(!mentions("node", Path::new("")));
+    }
 
     #[test]
     fn tree_walk_follows_descendants_only() {

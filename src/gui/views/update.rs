@@ -97,7 +97,7 @@ impl Dashboard {
                 }
                 (_, true, _) => t!("Downloading the update…"),
                 (_, _, true) => t!(
-                    "Argus closes for a few seconds and starts again. Meanwhile the apps are not protected."
+                    "Argus closes for a few seconds and starts again. Meanwhile the protected apps stay offline."
                 ),
                 _ => t!(
                     "This copy cannot replace itself: it is not the installed one, or it runs without administrator rights."
@@ -113,7 +113,8 @@ impl Dashboard {
         }
         if clicked.install {
             let ctx = ui.ctx().clone();
-            self.updates.install(move || ctx.request_repaint());
+            let hold = self.controller.holder();
+            self.updates.install(hold, move || ctx.request_repaint());
         }
         if clicked.page || news {
             self.open_page(ui.ctx(), &found.release.page);

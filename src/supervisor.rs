@@ -20,7 +20,7 @@ use crate::backend::{
     ProcessId, Result, RunningProcess, SecurePath, SecurityBackend, Subscription, secure_launch,
     secure_launch_with,
 };
-use crate::config::{self, Config, OnWrongExit, ProtectedApp, SecureRoute};
+use crate::config::{self, Config, ExitRule, OnWrongExit, ProtectedApp, SecureRoute};
 use crate::geo_sync::ExitLocation;
 use crate::verify::{CheckError, ExitCheck, ExitVerifier};
 
@@ -34,6 +34,8 @@ const RETRY: Duration = Duration::from_secs(5);
 /// not more often than every `MIN_CHECK_GAP`.
 const SETTLE: Duration = Duration::from_secs(1);
 const MIN_CHECK_GAP: Duration = Duration::from_secs(10);
+/// How often Argus looks for console programs started past it.
+const OUTSIDE_EVERY: Duration = Duration::from_secs(10);
 /// Pause before asking again while the tunnel carries nothing.
 const RECONNECT: Duration = Duration::from_secs(3);
 /// So many checks may go unheard before this is reported as a problem. A VPN client
@@ -129,6 +131,11 @@ pub struct AppState {
     pub processes: Vec<AppProcess>,
     /// Connections that Argus did not let out, since the start.
     pub closed: Option<Closed>,
+    /// Started by a command in a terminal.
+    pub in_terminal: bool,
+    /// Processes of a console program that run its script past Argus, in the
+    /// original interpreter, without any protection.
+    pub outside: Vec<ProcessId>,
 }
 
 /// Connections of an app that the filters closed.
@@ -481,6 +488,9 @@ struct Supervisor {
     collateral: HashSet<ProcessId>,
     launches: Vec<String>,
     console_launches: Vec<ConsoleRequest>,
+    /// Console programs running past Argus, by app.
+    outside: BTreeMap<String, Vec<ProcessId>>,
+    outside_seen: Option<Instant>,
 
     checks_started: u64,
     /// The only check whose result still counts.
@@ -557,6 +567,8 @@ impl Supervisor {
             collateral: HashSet::new(),
             launches: Vec::new(),
             console_launches: Vec::new(),
+            outside: BTreeMap::new(),
+            outside_seen: None,
             checks_started: 0,
             current_check: None,
             last_check: None,
@@ -580,6 +592,13 @@ impl Supervisor {
         // The first step, because it fails if another agent is running. That one's
         // time zone sync must not be undone.
         self.apply(false)?;
+        // The version that this one replaced kept the apps offline until now.
+        if let Err(error) = self.backend.take_over() {
+            log::warn!(
+                "{}",
+                tf!("could not remove the rules of the update: {error}", error)
+            );
+        }
         self.backend.set_home(self.config.home.as_ref());
         if let Err(error) = self.backend.restore_environment() {
             log::warn!(
@@ -638,6 +657,7 @@ impl Supervisor {
         match event {
             Event::Backend(BackendEvent::NetworkChanged) => {
                 self.unsettled = true;
+                self.doubt_exit();
                 self.check_soon();
             }
             // Only wakes the loop up.
@@ -702,6 +722,7 @@ impl Supervisor {
         self.thaw_allowed();
         self.log_access();
         self.take_closed();
+        self.look_outside();
         self.start_due_check();
         self.launch_waiting();
         self.publish();
@@ -809,6 +830,9 @@ impl Supervisor {
         }
         match self.access(app) {
             Access::Offline => ClosedWhy::KillSwitch,
+            Access::WrongExitOffline | Access::WrongExitFrozen if self.exit.is_none() => {
+                ClosedWhy::NoPath
+            }
             Access::WrongExitOffline | Access::WrongExitFrozen => ClosedWhy::WrongExit,
             Access::Open => match &self.route {
                 Some((SecurePath::Proxy(_), _)) if connection.lookup => ClosedWhy::Lookup,
@@ -1018,6 +1042,42 @@ impl Supervisor {
         }
     }
 
+    /// Finds console programs that run in their original interpreter, which has no
+    /// rules: started in a terminal that was open before the program was added.
+    fn look_outside(&mut self) {
+        if self
+            .outside_seen
+            .is_some_and(|seen| seen.elapsed() < OUTSIDE_EVERY)
+        {
+            return;
+        }
+        self.outside_seen = Some(Instant::now());
+        let mut outside = BTreeMap::new();
+        for app in &self.config.apps {
+            let Some(runtime) = app.console.as_ref().and_then(|c| c.runtime.as_ref()) else {
+                continue;
+            };
+            let Some(script) = app.args.first().filter(|arg| arg.contains(['\\', '/'])) else {
+                continue;
+            };
+            let pids = self.backend.running_script(runtime, Path::new(script));
+            if pids.is_empty() {
+                continue;
+            }
+            if self.outside.get(&app.name) != Some(&pids) {
+                log::warn!(
+                    "{}",
+                    tf!(
+                        "{}: runs without protection in a terminal that was open before it was added",
+                        app.name
+                    )
+                );
+            }
+            outside.insert(app.name.clone(), pids);
+        }
+        self.outside = outside;
+    }
+
     fn needs_cover(&self, image: &Path) -> bool {
         let is = |other: &Path| config::same_image(image, other);
         let own = std::env::current_exe().is_ok_and(|own| is(&own));
@@ -1183,8 +1243,35 @@ impl Supervisor {
             self.check_again = true;
         }
         let now = Instant::now();
-        let earliest = self.last_check.map_or(now, |last| last + MIN_CHECK_GAP);
+        // Apps wait for it, so it does not wait for the usual gap.
+        let earliest = match self.last_check {
+            Some(last) if self.exit.is_some() || !self.is_open() => last + MIN_CHECK_GAP,
+            _ => now,
+        };
         self.next_check = self.next_check.min(earliest.max(now + SETTLE));
+    }
+
+    /// Another exit may come through the same tunnel. Until it is checked, apps that
+    /// may use only certain exits wait, as for an exit that does not fit.
+    fn doubt_exit(&mut self) {
+        if !self.is_open() || self.check.is_none() || self.exit.is_none() {
+            return;
+        }
+        let restricted = self
+            .config
+            .apps
+            .iter()
+            .any(|app| app.exit_rule != ExitRule::Any);
+        if !restricted {
+            return;
+        }
+        log::info!(
+            "{}",
+            t!("the network has changed: apps limited to certain exits wait for the check")
+        );
+        self.exit = None;
+        // A check that is under way may still see the old exit.
+        self.current_check = None;
     }
 
     /// Checks run on their own thread, since a lost tunnel must be noticed even
@@ -1608,6 +1695,8 @@ impl Supervisor {
                     found: found.map(|(image, _)| image.clone()).collect(),
                     processes,
                     closed: self.closed.get(&app.name).map(|(closed, _)| closed.clone()),
+                    in_terminal: app.console.as_ref().is_some_and(|c| c.in_terminal),
+                    outside: self.outside.get(&app.name).cloned().unwrap_or_default(),
                 }
             })
             .collect()

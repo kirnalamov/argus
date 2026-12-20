@@ -226,7 +226,12 @@ impl UpdateUi {
 
     /// Downloads the release, checks it and lets it install itself. It closes this
     /// program and starts the new version.
-    pub fn install(&mut self, wake: impl Fn() + Send + 'static) {
+    /// `hold` keeps the protected apps offline until the new version runs.
+    pub fn install(
+        &mut self,
+        hold: impl Fn(bool) -> Result<(), String> + Send + 'static,
+        wake: impl Fn() + Send + 'static,
+    ) {
         let Some(found) = self.found.clone().filter(|found| found.can_install) else {
             return;
         };
@@ -249,7 +254,7 @@ impl UpdateUi {
                     wake();
                 }
             };
-            let result = platform::install(&found.release, &progress);
+            let result = platform::install(&found.release, &progress, &hold);
             let _ = send.send(result);
             wake();
         });
@@ -270,7 +275,11 @@ mod platform {
         is_installed && system::is_elevated().unwrap_or(false)
     }
 
-    pub fn install(release: &Release, progress: &dyn Fn(u64)) -> Result<(), String> {
+    pub fn install(
+        release: &Release,
+        progress: &dyn Fn(u64),
+        hold: &dyn Fn(bool) -> Result<(), String>,
+    ) -> Result<(), String> {
         let program = update::download(release, progress)?;
         let version = update::written(release.version);
         log::info!(
@@ -281,7 +290,18 @@ mod platform {
             )
         );
         let file = system::stage_update(&program, release.version).map_err(|e| e.to_string())?;
-        crate::gui::setup::launch_update(&file)
+        // Until the new version has its rules in force, the apps have no network.
+        hold(true).map_err(|error| {
+            tf!(
+                "could not keep the apps offline during the update: {error}",
+                error
+            )
+        })?;
+        crate::gui::setup::launch_update(&file).inspect_err(|_| {
+            if let Err(error) = hold(false) {
+                log::error!("{error}");
+            }
+        })
     }
 }
 
@@ -298,7 +318,11 @@ mod platform {
         false
     }
 
-    pub fn install(_: &Release, _: &dyn Fn(u64)) -> Result<(), String> {
+    pub fn install(
+        _: &Release,
+        _: &dyn Fn(u64),
+        _: &dyn Fn(bool) -> Result<(), String>,
+    ) -> Result<(), String> {
         Err(t!("updates are installed only on Windows so far").into())
     }
 }

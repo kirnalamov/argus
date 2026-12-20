@@ -34,6 +34,9 @@ const PROVIDER_KEY: GUID = GUID::from_u128(0x5f0c1d2e_8a37_4b61_9c54_2e7d90ab31f
 /// them, but nothing in another sublayer can.
 const PERSISTENT_PROVIDER_KEY: GUID = GUID::from_u128(0x0d6b4f8e_3c21_4a7e_b9d5_81e2f4a6c039);
 const PERSISTENT_SUBLAYER_KEY: GUID = GUID::from_u128(0x7e2a91c5_d84f_4b36_a0e7_5c19b3d8f262);
+/// Blocks that keep the protected apps offline while Argus is replaced by a newer
+/// version. They stay until the next start of Argus or of Windows.
+const HANDOVER_PROVIDER_KEY: GUID = GUID::from_u128(0x3a9d5e71_6b0c_4f28_8e14_c7d2a0f95b43);
 
 /// Plain DNS and DNS over TLS.
 const DNS_PORTS: [u16; 2] = [53, 853];
@@ -270,6 +273,8 @@ fn guard_plan(images: &[PathBuf]) -> Vec<Filter> {
 pub struct Firewall {
     engine: Option<Engine>,
     watched: Arc<Mutex<Watched>>,
+    /// The executables of the policy applied last, as the kernel sees them.
+    images: Vec<PathBuf>,
 }
 
 /// What WFP reports about the filters, kept until the supervisor takes it.
@@ -310,6 +315,8 @@ impl Firewall {
             .filter_map(|image| Some((canonical_image(image).ok()?, image.clone())))
             .collect();
         let filters = plan(&policy);
+        let images = policy.images.iter().map(|rules| rules.image.clone());
+        let images: Vec<PathBuf> = images.collect();
 
         if let Some(engine) = &mut self.engine {
             match engine.replace(&filters) {
@@ -326,6 +333,7 @@ impl Firewall {
                 Err(error) => return Err(error),
                 Ok(()) => {
                     self.watch(&filters, &named);
+                    self.images = images;
                     return Ok(());
                 }
             }
@@ -335,6 +343,7 @@ impl Firewall {
         engine.subscribe(&self.watched);
         self.engine = Some(engine);
         self.watch(&filters, &named);
+        self.images = images;
         Ok(())
     }
 
@@ -390,8 +399,26 @@ impl Firewall {
     /// Closing a dynamic session makes the kernel delete everything it added.
     pub fn remove(&mut self) {
         self.engine = None;
+        self.images.clear();
         lock_watched(&self.watched).filters.clear();
     }
+
+    /// Blocks every connection of the protected executables until Argus starts
+    /// again, or Windows does. The running agent's rules still decide until then.
+    pub fn hand_over(&self) -> Result<()> {
+        if self.images.is_empty() {
+            return Ok(());
+        }
+        let engine = Engine::open_persistent()?;
+        engine.ensure_persistent_objects()?;
+        engine.hand_over(&self.images)
+    }
+}
+
+/// Takes out what [`Firewall::hand_over`] left. Done once the rules of a newly
+/// started agent are in force.
+pub fn take_over() -> Result<()> {
+    Engine::open_persistent()?.take_over()
 }
 
 /// Blocks every connection of `images` whether or not Argus runs, until the next
@@ -595,6 +622,11 @@ impl Engine {
 
     /// The persistent filters, found by their provider.
     fn persistent_filters(&self) -> Result<Vec<u64>> {
+        self.filters_of(&PERSISTENT_PROVIDER_KEY)
+    }
+
+    /// The filters of a provider.
+    fn filters_of(&self, provider: &GUID) -> Result<Vec<u64>> {
         let mut enumeration = null_mut();
         // SAFETY: a live engine handle; a null template lists every filter.
         check(t!("reading the network rules"), unsafe {
@@ -621,9 +653,7 @@ impl Engine {
             unsafe {
                 for index in 0..count as usize {
                     let filter = &**entries.add(index);
-                    if !filter.providerKey.is_null()
-                        && same_guid(&*filter.providerKey, &PERSISTENT_PROVIDER_KEY)
-                    {
+                    if !filter.providerKey.is_null() && same_guid(&*filter.providerKey, provider) {
                         ids.push(filter.filterId);
                     }
                 }
@@ -667,8 +697,62 @@ impl Engine {
         transaction.commit()
     }
 
-    /// Deletes every persistent object of Argus.
+    /// Replaces the blocks of a handover with ones for `images`. Neither they nor
+    /// their provider are persistent, so a restart of Windows ends them too.
+    fn hand_over(&self, images: &[PathBuf]) -> Result<()> {
+        let filters = guard_plan(images);
+        let app_ids = images
+            .iter()
+            .map(|image| Ok((image.as_path(), AppId::from_path(image)?)))
+            .collect::<Result<HashMap<_, _>>>()?;
+        let old = self.filters_of(&HANDOVER_PROVIDER_KEY)?;
+        let transaction = Transaction::begin(self.handle)?;
+        let mut name = wide("Argus: update");
+        let mut provider = FWPM_PROVIDER0 {
+            providerKey: HANDOVER_PROVIDER_KEY,
+            ..Default::default()
+        };
+        provider.displayData.name = name.as_mut_ptr();
+        // SAFETY: `provider` and the name it points to outlive the call.
+        let status = unsafe { FwpmProviderAdd0(self.handle, &raw const provider, null_mut()) };
+        if status != FWP_E_ALREADY_EXISTS as u32 {
+            check(t!("preparing the network rules"), status)?;
+        }
+        self.delete_filters(&old)?;
+        for filter in &filters {
+            self.add_with(filter, &app_ids, HANDOVER_PROVIDER_KEY, 0)?;
+        }
+        transaction.commit()
+    }
+
+    /// Deletes the blocks of a handover and their provider.
+    fn take_over(&self) -> Result<()> {
+        let old = self.filters_of(&HANDOVER_PROVIDER_KEY)?;
+        let transaction = Transaction::begin(self.handle)?;
+        self.delete_filters(&old)?;
+        // SAFETY: plain call on a live engine handle with a static key.
+        let status = unsafe { FwpmProviderDeleteByKey0(self.handle, &HANDOVER_PROVIDER_KEY) };
+        if status != FWP_E_PROVIDER_NOT_FOUND as u32 {
+            check(t!("removing the network rules"), status)?;
+        }
+        transaction.commit()
+    }
+
+    fn delete_filters(&self, ids: &[u64]) -> Result<()> {
+        for &id in ids {
+            // SAFETY: plain call on a live engine handle.
+            let status = unsafe { FwpmFilterDeleteById0(self.handle, id) };
+            if status != FWP_E_FILTER_NOT_FOUND as u32 {
+                check("deleting a WFP filter", status)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Deletes every persistent object of Argus, and the blocks of a handover,
+    /// which live in its sublayer.
     fn remove_persistent(&self) -> Result<()> {
+        self.take_over()?;
         let old = self.persistent_filters()?;
         let transaction = Transaction::begin(self.handle)?;
         for id in old {

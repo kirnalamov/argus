@@ -497,6 +497,8 @@ mod tests {
             found: Vec::new(),
             processes: Vec::new(),
             closed: None,
+            in_terminal: false,
+            outside: Vec::new(),
         }
     }
 

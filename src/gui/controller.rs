@@ -82,6 +82,20 @@ impl Controller {
         &*self.backend
     }
 
+    /// Keeps the protected apps offline while a newer version replaces this one
+    /// (`true`), or lifts that again if it did not start (`false`).
+    pub fn holder(&self) -> impl Fn(bool) -> Result<(), String> + Send + 'static {
+        let backend = self.backend.clone();
+        move |hold| {
+            let result = if hold {
+                backend.hand_over()
+            } else {
+                backend.take_over()
+            };
+            result.map_err(|error| error.to_string())
+        }
+    }
+
     /// Finds out whether a program runs, for use on another thread.
     pub fn process_finder(&self) -> impl Fn(&Path) -> bool + Send + 'static {
         let backend = self.backend.clone();

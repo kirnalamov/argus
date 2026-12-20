@@ -24,6 +24,8 @@ struct World {
     filters_fail: bool,
     /// Reported by the filters at the next look.
     closed: Vec<ClosedConnection>,
+    /// Processes that run the script of a console program past the agent.
+    outside: Vec<ProcessId>,
     log: Vec<String>,
 }
 
@@ -146,6 +148,13 @@ impl SecurityBackend for Fake {
         world.filters = None;
         world.note("remove");
         Ok(())
+    }
+    fn take_over(&self) -> Result<()> {
+        self.world().note("take over");
+        Ok(())
+    }
+    fn running_script(&self, _: &Path, _: &Path) -> Vec<ProcessId> {
+        self.world().outside.clone()
     }
     fn filters_active(&self) -> Result<bool> {
         Ok(self.world().filters.is_some())
@@ -377,7 +386,17 @@ fn running_apps_wait_for_the_first_check() {
     assert_eq!(*rig.status(), Status::Protected);
     assert_eq!(rig.app().run, AppRun::Running);
     let log = rig.fake.take_log();
-    assert_eq!(log, ["close", "freeze", "close", "sync NL", "open", "thaw"]);
+    // The rules left by an update go only once the new ones are in force.
+    let order = [
+        "close",
+        "take over",
+        "freeze",
+        "close",
+        "sync NL",
+        "open",
+        "thaw",
+    ];
+    assert_eq!(log, order);
 }
 
 #[test]
@@ -800,6 +819,60 @@ fn another_address_in_the_same_country_counts_as_a_change() {
     rig.check_now();
     assert_eq!(situation(&rig, &second), (true, true));
     assert_eq!(rig.fake.take_log(), ["open", "thaw"]);
+}
+
+#[test]
+fn a_network_change_holds_apps_limited_to_an_exit_until_it_is_checked() {
+    let (mut rig, second) = two_apps("exit_rule='country'\nallowed_country='NL'");
+    assert_eq!(situation(&rig, &second), (true, true));
+    rig.supervisor
+        .handle(Event::Backend(BackendEvent::NetworkChanged));
+    rig.supervisor.evaluate();
+    // Another server may have come through the same tunnel.
+    assert_eq!(situation(&rig, &app_path()), (true, true));
+    assert_eq!(situation(&rig, &second), (false, false));
+    // The check does not wait for the usual gap.
+    assert!(rig.supervisor.next_check <= Instant::now() + SETTLE);
+    rig.check_now();
+    assert_eq!(situation(&rig, &second), (true, true));
+}
+
+#[test]
+fn a_connection_closed_while_the_exit_is_checked_says_so() {
+    let (mut rig, second) = two_apps("exit_rule='country'\nallowed_country='NL'");
+    rig.supervisor
+        .handle(Event::Backend(BackendEvent::NetworkChanged));
+    rig.supervisor.evaluate();
+    let app = rig.supervisor.config.apps[1].clone();
+    let connection = ClosedConnection {
+        image: second,
+        remote: None,
+        lookup: false,
+    };
+    assert_eq!(
+        rig.supervisor.why_closed(&app, &connection),
+        ClosedWhy::NoPath
+    );
+}
+
+#[test]
+fn a_console_program_started_past_argus_is_reported() {
+    let mut rig = Rig::protected();
+    let text = format!(
+        "[tunnel]\ninterface='wg0'\n[geo_sync]\n[[app]]\nname='codex'\npath='{}'\n\
+         args=['C:/npm/codex/bin/codex.js']\n\
+         console={{command='codex', runtime='C:/nodejs/node.exe'}}",
+        app_path().display()
+    );
+    let config = Config::parse(&text).unwrap();
+    rig.supervisor.reload(config, Some(rig.check.clone()));
+    rig.settle();
+    assert!(rig.app().in_terminal);
+    assert!(rig.app().outside.is_empty());
+    rig.fake.world().outside = vec![77];
+    rig.supervisor.outside_seen = None;
+    rig.settle();
+    assert_eq!(rig.app().outside, [77]);
 }
 
 #[test]

@@ -211,9 +211,9 @@ Order matters:
   may be in another one), the journal says that it will not close with Argus.
 - **Reload:** settings are replaced in place. The filters change in one transaction,
   so there is no gap.
-- **Start:** apply filters, then restore the environment in case the last run
-  crashed. The filters come first because they detect a second running agent, whose
-  sync must not be undone.
+- **Start:** apply filters, then lift the blocks that an update left (see Updating),
+  then restore the environment in case the last run crashed. The filters come first
+  because they detect a second running agent, whose sync must not be undone.
 - **Exit:** kill `terminate` apps, resume the others, remove the filters, restore
   the environment.
 
@@ -239,7 +239,10 @@ routes that clients add to reach their server outside the tunnel. In proxy mode 
 covers the proxy's process. A switch that leaves no such trace, for example inside
 a proxy client, is only noticed by the regular check: every `interval_secs`, or
 every 60 seconds without `[verification]`. Until then apps keep running at the new
-exit.
+exit. Apps with an exit rule are held at every network change instead: the exit
+counts as unknown, which no rule allows, a check that was under way is ignored, and the
+next one starts after a second rather than after the usual gap of 10 seconds. Apps
+without a rule go on running meanwhile.
 
 **Child processes** with another executable get the same rules as soon as they are
 seen. They are listed in the dashboard and can be added to `helpers`, which covers
@@ -277,7 +280,10 @@ than saved addresses.
 
 The window only displays the shared state and sends commands, so protection does not
 depend on it. Closing it leaves the tray icon running. "Quit" runs the full exit
-sequence above before the program ends.
+sequence above before the program ends. While protected apps run, the window first
+names them and asks: without Argus they go online past the tunnel. The list follows
+the apps, so whoever closes them first sees it empty. A Windows shutdown or an update
+does not ask.
 
 **Tray menu.** A right click opens a window drawn by Argus: status, exit and both times on
 top, then switches for the protection, the kill switch, the clock and the notices, then the
@@ -362,8 +368,15 @@ Only a release with a plain `x.y.z` tag that is newer than the running program i
 `Argus.exe` and `Argus.exe.sha256`, compares the file with that sum, its size and the
 digest that GitHub reports, and saves it to `%ProgramData%\argus\update`, which only
 administrators can change, so no program of the user can swap it before it runs. A file
-whose version resource differs from the tag is refused. The download is then started with
-`--install --now`, and installs itself as above; afterwards it deletes itself the same way.
+whose version resource differs from the tag is refused. Right before the download is
+started, Argus adds blocks for every executable of its filters to its persistent
+sublayer: not persistent themselves, under a provider of their own, with the lowest
+weight, so they change nothing while it runs. When it closes, they keep the apps offline,
+and the new version removes them as soon as its own filters are in force. If the new
+version never starts, they last until Argus starts again or Windows restarts, and
+removing Argus deletes them; if the download cannot be started, they go at once. The
+download is started with `--install --now`, and installs itself as above; afterwards it
+deletes itself the same way.
 The attestation of the release is not verified: the sum only proves that the file arrived
 as it was published. The download is read in pieces of 64 KiB; the dashboard samples the
 count of bytes and shows the average speed of the last three seconds and the time left.
@@ -540,8 +553,8 @@ to be frozen stays frozen.
   is covered only in part. Processes of a package that are not in its folder, such as
   a system broker, are covered as soon as they are seen, like any child process. The
   working directory is ignored when launching them. An uninstalled app leaves its
-  entry pointing at a missing file, which is as harmful as any other missing file:
-  the filters cannot be set until the entry is removed.
+  entry pointing at a missing file. Like any missing file, it gets no filter, and the
+  page of the app says so; the other apps stay protected.
 - **Child processes with a different executable** have network access for the moment
   until the supervisor has seen them, unless listed in `helpers`. If the app was
   started outside `argus`, that can take until the next look, up to 2 seconds.
@@ -550,7 +563,11 @@ to be frozen stays frozen.
   users would otherwise win. Other users, services and scheduled tasks reach Argus too,
   and it refuses them.
 - **The original interpreter** of a console program is not protected. Running
-  `node path\to\cli.js` yourself bypasses the copy and its rules.
+  `node path\to\cli.js` yourself bypasses the copy and its rules, and so does the
+  command in a terminal that was open before the program was added, since its PATH is
+  the old one. Every 10 seconds Argus looks for processes of the original interpreter
+  whose command line names the script of a console program: the page of the app, its
+  status and a notice then say that it runs without protection.
 - **Delegated traffic** is not covered: an app can ask another program (BITS, the
   default browser, a local proxy) to connect for it.
 - **`config.toml` needs an administrator-only location.** If normal programs can

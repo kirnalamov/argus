@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use super::clock::{self, Place};
+use crate::backend::ProcessId;
 use crate::config::DesktopConfig;
 use crate::geo_sync::country_name;
 use crate::supervisor::{AgentState, Closed, Status};
@@ -106,10 +107,11 @@ pub struct Notice {
 }
 
 /// Notices when Argus closed connections of an app, as often as the supervisor
-/// finds it worth telling.
+/// finds it worth telling, and when a console program runs past it.
 #[derive(Debug, Default)]
 pub struct ClosedWatch {
     told: HashMap<String, u32>,
+    outside: HashMap<String, Vec<ProcessId>>,
 }
 
 impl ClosedWatch {
@@ -124,6 +126,23 @@ impl ClosedWatch {
                 notice = Some(closed_notice(&app.name, closed));
             }
         }
+        for app in &state.apps {
+            let known = self.outside.get(&app.name).cloned().unwrap_or_default();
+            if app.outside.iter().any(|pid| !known.contains(pid)) {
+                notice = Some(Notice {
+                    title: tf!("{}: no protection", shorten(&app.name, 18)),
+                    text: shorten(t!("Open a new terminal and start it again"), LINE),
+                    country: String::new(),
+                    warning: true,
+                });
+            }
+        }
+        self.outside = state
+            .apps
+            .iter()
+            .filter(|app| !app.outside.is_empty())
+            .map(|app| (app.name.clone(), app.outside.clone()))
+            .collect();
         notice
     }
 }
@@ -1275,6 +1294,8 @@ mod tests {
             found: Vec::new(),
             processes: Vec::new(),
             closed: Some(closed.clone()),
+            in_terminal: false,
+            outside: Vec::new(),
         };
         state.apps = vec![app.clone()];
         let mut watch = ClosedWatch::default();
@@ -1288,8 +1309,13 @@ mod tests {
         assert_eq!(watch.changed(&state), None, "counted, not told");
         closed.told = 2;
         app.closed = Some(closed);
-        state.apps = vec![app];
+        state.apps = vec![app.clone()];
         assert!(watch.changed(&state).is_some());
+        app.outside = vec![4321];
+        state.apps = vec![app.clone()];
+        let notice = watch.changed(&state).unwrap();
+        assert_eq!(notice.title, "agy: no protection");
+        assert_eq!(watch.changed(&state), None, "told once");
     }
 
     #[test]

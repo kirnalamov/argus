@@ -283,6 +283,18 @@ pub trait SecurityBackend: Send + Sync {
     fn apply_filters(&self, policy: &FilterPolicy) -> Result<()>;
     fn remove_filters(&self) -> Result<()>;
 
+    /// Keeps the executables of the filters in force without any network after the
+    /// agent ends, until an agent starts again: for the moment a newer version
+    /// replaces this one. Without filters in force it does nothing.
+    fn hand_over(&self) -> Result<()> {
+        Ok(())
+    }
+
+    /// Lifts what [`Self::hand_over`] left. Call it once the filters are in force.
+    fn take_over(&self) -> Result<()> {
+        Ok(())
+    }
+
     /// Brings console programs in line with `config`: the copies of interpreters,
     /// the commands that terminals find, and the network block that keeps the copies
     /// offline whenever no agent runs. Needs administrator rights.
@@ -324,6 +336,14 @@ pub trait SecurityBackend: Send + Sync {
     /// Processes whose executable is one of `images`, everything they started, and
     /// everything that apps launched by this backend started.
     fn find_running(&self, images: &[PathBuf]) -> Result<Vec<RunningProcess>>;
+
+    /// Processes of the interpreter `runtime` that run `script`. A console program
+    /// runs in a copy of its interpreter, so these were started past Argus, such as
+    /// in a terminal that was open before the program was added.
+    fn running_script(&self, runtime: &Path, script: &Path) -> Vec<ProcessId> {
+        let _ = (runtime, script);
+        Vec::new()
+    }
 
     /// Freezes `root` and all its descendants. Processes this backend already
     /// froze are skipped, so calling it repeatedly is safe.

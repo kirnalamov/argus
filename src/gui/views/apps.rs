@@ -184,6 +184,25 @@ impl Dashboard {
             ui.label(RichText::new(text).color(color));
             ui.label(theme::muted(describe_rule(state, editor.old, &editor.app)));
         });
+        if let Some(live) = live.filter(|live| !live.outside.is_empty())
+            && let Some(console) = &editor.app.console
+        {
+            theme::notice(ui, RED, |ui| {
+                let processes = live.outside.iter().map(ToString::to_string);
+                let processes = processes.collect::<Vec<_>>().join(", ");
+                ui.label(
+                    RichText::new(tf!(
+                        "“{}” runs without protection: process {}",
+                        console.command,
+                        processes
+                    ))
+                    .strong(),
+                );
+                ui.label(t!(
+                    "It was started in a terminal that was open before the program was added to Argus. Such a terminal starts the original, which Argus does not cover. Close the program and that terminal, open a new terminal and start it again."
+                ));
+            });
+        }
         if let Some(closed) = live
             .and_then(|live| live.closed.as_ref())
             .filter(|c| c.told > 0)

@@ -270,6 +270,8 @@ struct Dashboard {
     firewall_ui: views::FirewallUi,
     warnings_only: bool,
     quitting: bool,
+    /// Protected apps run, and the user is asked whether to quit all the same.
+    quit_asked: bool,
     /// The window framework shows the window with its first picture, even if it was
     /// told not to. It is hidden again right then.
     hides: bool,
@@ -431,6 +433,7 @@ impl Dashboard {
             firewall_ui: views::FirewallUi::default(),
             warnings_only: false,
             quitting: false,
+            quit_asked: false,
             hides: false,
         }
     }
@@ -605,6 +608,17 @@ impl Dashboard {
         }
     }
 
+    /// Quits at once unless protected apps run, which would then go online past the
+    /// tunnel. Then the window asks first.
+    fn ask_to_quit(&mut self, ctx: &egui::Context, state: &AgentState) {
+        if views::running_apps(state).is_empty() {
+            self.quit(ctx);
+            return;
+        }
+        self.quit_asked = true;
+        self.obey(ctx, TrayCommand::Open, state);
+    }
+
     fn quit(&mut self, ctx: &egui::Context) {
         self.controller.stop();
         self.quitting = true;
@@ -617,7 +631,7 @@ impl Dashboard {
                 ctx.send_viewport_cmd(ViewportCommand::Visible(true));
                 ctx.send_viewport_cmd(ViewportCommand::Focus);
             }
-            TrayCommand::Quit => self.quit(ctx),
+            TrayCommand::Quit => self.ask_to_quit(ctx, state),
             TrayCommand::Protect(true) if state.status == Status::Stopped => {
                 self.perform(ctx, Action::Start);
                 if self.controller.problem().is_some() {
@@ -725,6 +739,10 @@ impl eframe::App for Dashboard {
             ctx.send_viewport_cmd(ViewportCommand::Visible(false));
             self.desktop_ui = views::DesktopUi::default();
             self.update_desktop();
+        } else if closing && !self.quitting && !views::running_apps(&state).is_empty() {
+            // Without a tray, closing the window quits.
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            self.quit_asked = true;
         }
     }
 
@@ -860,6 +878,34 @@ mod tests {
         let content = rig.dashboard.tray_content(&state);
         assert_eq!(content.on_screen, Some((!clock, false)));
         assert_eq!(content.icons.len(), state.apps.len());
+    }
+
+    #[test]
+    fn quitting_asks_first_while_protected_apps_run() {
+        use crate::supervisor::{Access, AppState};
+        let mut rig = rig(Some(&config()));
+        let ctx = rig.ctx.clone();
+        let mut state = rig.dashboard.controller.state();
+        state.apps = vec![AppState {
+            name: "App".into(),
+            run: AppRun::Frozen,
+            access: Access::Open,
+            waiting: false,
+            found: Vec::new(),
+            processes: Vec::new(),
+            closed: None,
+            in_terminal: false,
+            outside: Vec::new(),
+        }];
+        rig.dashboard.obey(&ctx, TrayCommand::Quit, &state);
+        assert!(rig.dashboard.quit_asked);
+        assert!(!rig.dashboard.quitting);
+
+        rig.dashboard.quit_asked = false;
+        state.apps.clear();
+        rig.dashboard.obey(&ctx, TrayCommand::Quit, &state);
+        assert!(!rig.dashboard.quit_asked);
+        assert!(rig.dashboard.quitting);
     }
 
     #[test]

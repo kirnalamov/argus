@@ -169,6 +169,14 @@ impl SecurityBackend for WindowsBackend {
         Ok(())
     }
 
+    fn hand_over(&self) -> Result<()> {
+        lock(&self.firewall).hand_over()
+    }
+
+    fn take_over(&self) -> Result<()> {
+        wfp::take_over()
+    }
+
     fn closed(&self) -> Vec<crate::backend::ClosedConnection> {
         lock(&self.firewall).closed()
     }
@@ -196,6 +204,10 @@ impl SecurityBackend for WindowsBackend {
 
     fn find_running(&self, images: &[PathBuf]) -> Result<Vec<RunningProcess>> {
         self.processes.find_running(images)
+    }
+
+    fn running_script(&self, runtime: &Path, script: &Path) -> Vec<ProcessId> {
+        process::running_script(runtime, script)
     }
 
     fn freeze_tree(&self, root: ProcessId) -> Result<FreezeReport> {
