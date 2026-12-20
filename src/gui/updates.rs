@@ -191,7 +191,14 @@ impl UpdateUi {
                         self.found = found;
                     }
                     Err(error) => {
-                        log::warn!("{}", tf!("checking for updates: {error}", error));
+                        // Not a fault of Argus, and it tries again by itself.
+                        log::info!(
+                            "{}",
+                            tf!(
+                                "Could not check for updates: {error}. Argus tries again in an hour.",
+                                error
+                            )
+                        );
                         self.next = Some(now + AFTER_FAILURE);
                         self.checked = Some(Checked::Failed(error));
                     }

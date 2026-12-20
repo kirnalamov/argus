@@ -598,6 +598,11 @@ impl ProtectedApp {
         if self.package.is_some() {
             return self.follow_package(&package::installed);
         }
+        let squirrel = self.follow_squirrel();
+        self.follow_versions() | squirrel
+    }
+
+    fn follow_squirrel(&mut self) -> bool {
         let versions = versions(&self.path);
         let Some(newest) = versions.last() else {
             return false;
@@ -614,6 +619,118 @@ impl ProtectedApp {
         self.path.clone_from(newest);
         self.helpers = helpers;
         changed
+    }
+
+    /// Many programs keep each version in a folder of its own, such as
+    /// `claude-code\2.1.347\…\claude.exe` or `releases\0.179.0-x86_64…\codex.exe`,
+    /// and delete the old one after an update. The newest version gets covered too,
+    /// and takes the place of a file that is gone. A program that still exists is
+    /// never replaced: covering more is safe, launching something else is not.
+    fn follow_versions(&mut self) -> bool {
+        let mut changed = false;
+        let images: Vec<PathBuf> = std::iter::once(&self.path)
+            .chain(&self.helpers)
+            .cloned()
+            .collect();
+        for image in images {
+            let Some(newest) = newest_version(&image) else {
+                continue;
+            };
+            let gone = !image.is_file();
+            if image == self.path {
+                if gone {
+                    self.path.clone_from(&newest);
+                    self.helpers.retain(|helper| !same_image(helper, &newest));
+                    changed = true;
+                    continue;
+                }
+            } else if gone {
+                self.helpers.retain(|helper| *helper != image);
+                changed = true;
+            }
+            if !self.images().any(|known| same_image(known, &newest)) {
+                self.helpers.push(newest);
+                changed = true;
+            }
+        }
+        changed
+    }
+}
+
+/// The numbers of a folder named like a version, and what follows them:
+/// `2.1.347`, `0.179.0-x86_64-pc-windows-msvc` or `app-1.0.9`.
+fn folder_version(name: &str) -> Option<(Vec<u32>, &str)> {
+    let name = name.strip_prefix("app-").unwrap_or(name);
+    let end = name
+        .find(|c: char| !(c.is_ascii_digit() || c == '.'))
+        .unwrap_or(name.len());
+    let (numbers, suffix) = name.split_at(end);
+    if !(suffix.is_empty() || suffix.starts_with(['-', '+', '_'])) {
+        return None;
+    }
+    let numbers: Vec<u32> = numbers
+        .split('.')
+        .map(str::parse)
+        .collect::<Result<_, _>>()
+        .ok()?;
+    (numbers.len() >= 2).then_some((numbers, suffix))
+}
+
+/// The newest installed version of `image`, if it lies in a folder of a version and
+/// a newer one, or the same one, can be found.
+fn newest_version(image: &Path) -> Option<PathBuf> {
+    // A version folder is near the program, never a drive or a user's folder.
+    const DEEPEST: usize = 4;
+    let parts: Vec<_> = image.components().collect();
+    let (at, version, suffix) = (1..parts.len().saturating_sub(1))
+        .rev()
+        .take(DEEPEST)
+        .find_map(|at| {
+            let name = parts[at].as_os_str().to_str()?;
+            let (version, suffix) = folder_version(name)?;
+            Some((at, version, suffix.to_owned()))
+        })?;
+    let root: PathBuf = parts[..at].iter().collect();
+    let rest: Vec<_> = parts[at + 1..]
+        .iter()
+        .map(|part| part.as_os_str())
+        .collect();
+    let mut found: Vec<(Vec<u32>, PathBuf)> = fs::read_dir(&root)
+        .ok()?
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name();
+            let (numbers, end) = folder_version(name.to_str()?)?;
+            if end != suffix || numbers < version {
+                return None;
+            }
+            Some((numbers, find_below(&entry.path(), &rest)?))
+        })
+        .collect();
+    found.sort();
+    found.pop().map(|(_, image)| image)
+}
+
+/// `rest` below `folder`. A folder of a build in between, such as `e269f208bade`,
+/// may have another name in another version.
+fn find_below(folder: &Path, rest: &[&std::ffi::OsStr]) -> Option<PathBuf> {
+    match rest {
+        [] => None,
+        [file] => Some(folder.join(file)).filter(|image| image.is_file()),
+        [next, more @ ..] => {
+            let same = folder.join(next);
+            if let Some(image) = find_below(&same, more) {
+                return Some(image);
+            }
+            let mut others: Vec<PathBuf> = fs::read_dir(folder)
+                .ok()?
+                .flatten()
+                .map(|entry| entry.path())
+                .filter(|path| *path != same && path.is_dir())
+                .collect();
+            others.sort();
+            others.iter().find_map(|other| find_below(other, more))
+        }
     }
 }
 
@@ -871,6 +988,66 @@ mod tests {
         fs::remove_dir_all(new.parent().unwrap()).unwrap();
         assert!(!app.follow_updates());
         assert_eq!(app.path, new);
+    }
+
+    #[test]
+    fn folders_of_versions_are_recognised() {
+        assert_eq!(folder_version("2.1.347"), Some((vec![2, 1, 347], "")));
+        assert_eq!(
+            folder_version("0.179.0-x86_64-pc-windows-msvc"),
+            Some((vec![0, 179, 0], "-x86_64-pc-windows-msvc"))
+        );
+        assert_eq!(folder_version("app-1.0.9"), Some((vec![1, 0, 9], "")));
+        for name in [
+            "7-Zip",
+            "Python3.12",
+            "bin",
+            "1",
+            "1.",
+            "2.1.x",
+            "e269f208bade",
+        ] {
+            assert_eq!(folder_version(name), None, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_program_that_moved_to_a_new_version_is_followed() {
+        let root = tempfile::tempdir().unwrap();
+        let install = |version: &str, build: &str| {
+            let folder = root.path().join("claude-code").join(version).join(build);
+            fs::create_dir_all(&folder).unwrap();
+            let image = folder.join("claude.exe");
+            fs::write(&image, "").unwrap();
+            image
+        };
+        let old = install("2.1.347", "e269f208bade");
+        let mut app = ProtectedApp::new("a".into(), APP.into());
+        app.add_helper(old.clone());
+        assert!(!app.follow_updates(), "nothing newer");
+
+        // Installed next to the old one: both are covered.
+        let new = install("2.1.400", "0f1e2d3c4b5a");
+        assert!(app.follow_updates() && !app.follow_updates());
+        assert_eq!(app.helpers, [old.clone(), new.clone()]);
+
+        // The old one deleted: it leaves the list, and the program stays as it was.
+        fs::remove_dir_all(old.parent().unwrap().parent().unwrap()).unwrap();
+        assert!(app.follow_updates());
+        assert_eq!(app.helpers, std::slice::from_ref(&new));
+        assert_eq!(app.path, PathBuf::from(APP));
+
+        // A program that is gone itself takes the place of the newest version.
+        let gone = root
+            .path()
+            .join("claude-code")
+            .join("2.0.1")
+            .join("x")
+            .join("claude.exe");
+        let mut app = ProtectedApp::new("b".into(), gone);
+        assert!(app.follow_updates());
+        assert_eq!(app.path, new);
+        assert!(app.helpers.is_empty());
     }
 
     fn with_app(path: &str) -> String {

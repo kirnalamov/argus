@@ -204,7 +204,31 @@ fn get(agent: &Agent, url: &str, accept: &str, limit: u64) -> Result<Vec<u8>, St
         .header("Accept", accept)
         .call()
         .and_then(|mut reply| reply.body_mut().with_config().limit(limit).read_to_vec())
-        .map_err(|e| e.to_string())
+        .map_err(|e| in_words(&e))
+}
+
+/// What went wrong, for a person rather than for a programmer.
+fn in_words(error: &ureq::Error) -> String {
+    use std::io::ErrorKind;
+    match error {
+        ureq::Error::Io(io) => match io.kind() {
+            ErrorKind::ConnectionRefused
+            | ErrorKind::ConnectionReset
+            | ErrorKind::ConnectionAborted
+            | ErrorKind::NetworkUnreachable
+            | ErrorKind::HostUnreachable
+            | ErrorKind::NotConnected => t!("no connection to GitHub").into(),
+            ErrorKind::TimedOut => t!("GitHub did not answer in time").into(),
+            _ => error.to_string(),
+        },
+        ureq::Error::HostNotFound | ureq::Error::ConnectionFailed => {
+            t!("no connection to GitHub").into()
+        }
+        ureq::Error::Timeout(_) => t!("GitHub did not answer in time").into(),
+        ureq::Error::StatusCode(403 | 429) => t!("GitHub asks to wait a little").into(),
+        ureq::Error::StatusCode(code) => tf!("GitHub answered with the code {code}", code),
+        _ => error.to_string(),
+    }
 }
 
 /// Asks GitHub for the latest release. `None` if it is not newer than `own`.
@@ -225,7 +249,7 @@ fn get_with_progress(
         .get(url)
         .header("Accept", "application/octet-stream")
         .call()
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| in_words(&e))?;
     let mut reader = reply.body_mut().with_config().limit(limit).reader();
     read_with_progress(&mut reader, limit, progress)
 }

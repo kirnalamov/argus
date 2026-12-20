@@ -254,6 +254,8 @@ struct Dashboard {
     console_form: Option<views::ConsoleForm>,
     /// The app whose processes are shown above the overview.
     app_processes: Option<String>,
+    /// A console program that was just added: its page explains how it is started.
+    console_added: Option<String>,
     /// "Country" is selected for an app, but no country yet.
     choosing_country: bool,
     new_ip: Option<views::NewIp>,
@@ -418,6 +420,7 @@ impl Dashboard {
             catalog_search: String::new(),
             console_form: None,
             app_processes: None,
+            console_added: None,
             choosing_country: false,
             new_ip: None,
             ip_names: HashMap::new(),
@@ -437,6 +440,7 @@ impl Dashboard {
         let config = self.controller.config();
         let home = config.and_then(|config| config.home.as_ref());
         self.own = Place::own(home, self.controller.backend());
+        crate::activity::set_own_zone(self.own.as_ref().map(|own| own.zone.clone()));
         self.update_desktop();
     }
 

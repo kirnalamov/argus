@@ -131,8 +131,12 @@ impl Controller {
         if self.handle().is_some() {
             return;
         }
+        let before = self.problem.take();
         self.problem = self.try_start().err();
-        if let Some(Problem::Other(reason)) = &self.problem {
+        // Starting is tried again and again: the same reason once is enough.
+        if let Some(Problem::Other(reason)) = &self.problem
+            && !matches!(&before, Some(Problem::Other(old)) if old == reason)
+        {
             log::error!("{}", tf!("protection did not start: {reason}", reason));
         }
     }

@@ -249,7 +249,8 @@ pub struct Firewall {
 impl Firewall {
     pub fn apply(&mut self, policy: &FilterPolicy) -> Result<()> {
         // Canonical paths make links and junctions resolve to the image path the
-        // kernel sees. A missing file fails here, before anything changes.
+        // kernel sees. A missing file is left out: nothing can run from it, and one
+        // program that was updated or removed must not leave all the others open.
         let policy = FilterPolicy {
             images: canonical_rules(&policy.images)?,
             path: match &policy.path {
@@ -344,7 +345,16 @@ pub fn remove_guards() -> Result<()> {
 fn canonical_rules(rules: &[ImageRules]) -> Result<Vec<ImageRules>> {
     let mut result: Vec<ImageRules> = Vec::new();
     for rules in rules {
-        let image = canonical_image(&rules.image)?;
+        let image = match canonical_image(&rules.image) {
+            Ok(image) => image,
+            Err(BackendError::Os { source, .. })
+                if source.kind() == std::io::ErrorKind::NotFound =>
+            {
+                log::debug!("{} is gone, so it gets no filters", rules.image.display());
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
         match result.iter_mut().find(|r| same_image(&r.image, &image)) {
             Some(known) => {
                 known.online &= rules.online;
@@ -1057,6 +1067,23 @@ mod tests {
         let rules = canonical_rules(&[shared(true, false), shared(false, true)]).unwrap();
         assert_eq!(rules.len(), 1);
         assert!(!rules[0].online && !rules[0].allow_loopback);
+    }
+
+    #[test]
+    fn a_missing_executable_does_not_stop_the_others() {
+        let rules = |image: PathBuf| ImageRules {
+            image,
+            online: true,
+            allow_loopback: false,
+        };
+        let gone = rules(r"C:\argus-test\2.1.347\gone.exe".into());
+        let here = rules(std::env::current_exe().unwrap());
+        let found = canonical_rules(&[gone, here]).unwrap();
+        assert_eq!(found.len(), 1);
+        assert!(same_image(
+            &found[0].image,
+            &canonical_image(&std::env::current_exe().unwrap()).unwrap()
+        ));
     }
 
     #[test]

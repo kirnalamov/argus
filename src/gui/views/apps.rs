@@ -7,8 +7,8 @@ use eframe::egui::{
 };
 
 use super::{
-    Action, Dashboard, Tab, countries, describe, describe_rule, entry, file_name, pick_program,
-    scroll,
+    Action, Dashboard, Tab, countries, describe, describe_rule, entry, file_name, path_label,
+    pick_program, scroll,
 };
 use crate::config::{Config, ExitRule, OnAgentExit, OnWrongExit, ProtectedApp, SavedIp};
 use crate::geo_sync::{ExitLocation, country_name};
@@ -142,9 +142,7 @@ impl Dashboard {
                 |ui| {
                     let name = theme::title(&editor.app.name);
                     ui.add(Label::new(name).truncate());
-                    let path = editor.app.path.display().to_string();
-                    let text = RichText::new(path).monospace().size(12.5).color(MUTED);
-                    ui.add(Label::new(text).truncate());
+                    path_label(ui, &editor.app.path, 12.5, MUTED);
                     if editor.app.package.is_some() {
                         ui.label(theme::muted(
                             t!("From the Microsoft Store: the rules cover the whole folder of the app and move on to new versions."),
@@ -186,11 +184,41 @@ impl Dashboard {
             ui.label(RichText::new(text).color(color));
             ui.label(theme::muted(describe_rule(state, editor.old, &editor.app)));
         });
-        if !editor.app.path.is_file() {
-            theme::notice(ui, RED, |ui| {
-                ui.label(
-                    t!("This file is not on the disk. Until the entry is fixed or removed, protection does not work for any app."),
-                );
+        if self.console_added.as_deref() == Some(editor.app.name.as_str())
+            && let Some(console) = &editor.app.console
+        {
+            let mut understood = false;
+            theme::notice(ui, GREEN, |ui| {
+                if console.in_terminal {
+                    ui.label(tf!(
+                        "Done: the command “{}” now starts the program under protection, in any new terminal. Terminals that are open now still start it without protection. Close them and open them again: PowerShell, cmd, Windows Terminal, the terminal of VS Code.",
+                        console.command
+                    ));
+                }
+                if let Some(runtime) = console.runtime.as_deref() {
+                    let kind = crate::console::runtime_of(runtime).map_or("", |kind| kind.name());
+                    ui.label(tf!(
+                        "The program is written for {}, which other programs use too. So that the rules do not touch them, Argus runs it with a copy of its own. That is why the path above leads to the copy, not to where the program lies.",
+                        kind
+                    ));
+                }
+                understood = ui.add(theme::quiet(t!("Understood"))).clicked();
+            });
+            if understood {
+                self.console_added = None;
+            }
+        }
+        if editor.app.package.is_none() && !editor.app.path.is_file() {
+            theme::notice(ui, AMBER, |ui| {
+                ui.label(t!(
+                    "This file is not on the disk: the program was probably updated, moved or removed. The other apps stay protected. When a newer version appears next to the old one, Argus switches to it by itself."
+                ));
+                if editable
+                    && ui.add(theme::quiet(t!("Choose the file…"))).clicked()
+                    && let Some(path) = pick_program(t!("Choose a program"))
+                {
+                    editor.app.path = path;
+                }
             });
         }
         ui.add_space(4.0);
@@ -483,8 +511,7 @@ impl Dashboard {
             theme::row(
                 ui,
                 |ui| {
-                    let path = RichText::new(helper.display().to_string()).monospace();
-                    ui.add(Label::new(path.size(12.5)).truncate());
+                    path_label(ui, helper, 12.5, TEXT);
                     ui.label(theme::muted(if helper.is_file() {
                         t!("Saved, always protected")
                     } else {
@@ -506,8 +533,7 @@ impl Dashboard {
             theme::row(
                 ui,
                 |ui| {
-                    let path = RichText::new(image.display().to_string()).monospace();
-                    ui.add(Label::new(path.size(12.5)).truncate());
+                    path_label(ui, image, 12.5, TEXT);
                     ui.label(theme::muted(t!(
                         "Started by the app, protected until Argus is closed"
                     )));

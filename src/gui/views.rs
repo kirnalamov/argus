@@ -46,6 +46,36 @@ fn pick_program(title: &str) -> Option<PathBuf> {
     }
 }
 
+/// A path, cut to fit, that a click copies whole. The whole path is in the hint too.
+fn path_label(ui: &mut Ui, path: &Path, size: f32, color: Color32) {
+    let text = path.display().to_string();
+    let label = RichText::new(&text).monospace().size(size).color(color);
+    let response = ui.add(Label::new(label).truncate().sense(Sense::click()));
+    let copied_at = response.id.with("copied");
+    let now = ui.input(|input| input.time);
+    if response.clicked() {
+        ui.ctx().copy_text(text.clone());
+        ui.data_mut(|data| data.insert_temp(copied_at, now));
+    }
+    let copied = ui
+        .data(|data| data.get_temp::<f64>(copied_at))
+        .is_some_and(|at| now - at < 2.0);
+    let hint = if copied {
+        t!("The path is copied")
+    } else {
+        t!("Click to copy the path")
+    };
+    let response = response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(format!("{text}\n{hint}"));
+    response.context_menu(|ui| {
+        if ui.button(t!("Copy the path")).clicked() {
+            ui.ctx().copy_text(text.clone());
+            ui.close();
+        }
+    });
+}
+
 fn status_color(status: &Status) -> Color32 {
     match status {
         Status::Protected => GREEN,
