@@ -23,6 +23,22 @@ pub struct NewIp {
     error: bool,
 }
 
+/// What a rule in Windows Firewall would add to the protection of an app.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SecondLock {
+    /// The rules are not read yet, or could not be read.
+    Unknown,
+    /// Without Argus the app has no network anyway.
+    NotNeeded,
+    /// The tunnel looks like cable or Wi-Fi to Windows, so a rule would cut it too.
+    Impossible,
+    /// The firewall is off for the current network, so no rule works.
+    FirewallOff,
+    Set,
+    /// Worth adding.
+    Advised,
+}
+
 /// The settings of one app while they are shown.
 struct Editor<'a> {
     old: &'a Config,
@@ -249,6 +265,9 @@ impl Dashboard {
             if understood {
                 self.console_added = None;
             }
+        }
+        if self.app_added.as_deref() == Some(editor.app.name.as_str()) {
+            self.added_notice(ui, state, &editor.app);
         }
         if editor.app.package.is_none() && !editor.app.path.is_file() {
             theme::notice(ui, AMBER, |ui| {
@@ -497,7 +516,8 @@ impl Dashboard {
         ui.label(theme::muted(t!("Any IP of this country will do.")));
     }
 
-    /// What Windows Defender Firewall says about the app.
+    /// What Windows Defender Firewall says about the app, and why a rule of its own
+    /// is worth having.
     fn firewall_card(&mut self, ui: &mut Ui, state: &AgentState, app: &ProtectedApp) {
         let local = super::tunnel_address(state);
         if self.loader.firewall.is_none() {
@@ -520,6 +540,7 @@ impl Dashboard {
                 Outbound::Blocked => (t!("There is a blocking rule").into(), RED),
             },
         };
+        let lock = self.second_lock(state, app);
         theme::row(
             ui,
             |ui| {
@@ -527,10 +548,8 @@ impl Dashboard {
                 ui.label(RichText::new(text).color(color));
             },
             |ui| {
-                if ui.add(theme::quiet(t!("Change"))).clicked() {
-                    self.firewall_ui
-                        .edit_program(app.path.clone(), app.name.clone());
-                    self.tab = Tab::Firewall;
+                if lock != SecondLock::Advised && ui.add(theme::quiet(t!("Change"))).clicked() {
+                    self.add_second_lock(app);
                 }
                 if ui.add(theme::quiet(t!("Show the rules"))).clicked() {
                     self.firewall_search = file_name(&app.path);
@@ -540,6 +559,97 @@ impl Dashboard {
                 }
             },
         );
+        match lock {
+            SecondLock::Unknown => {}
+            SecondLock::Set => {
+                ui.label(theme::muted(t!(
+                    "This is the second lock: Windows keeps it by itself, even while Argus is closed."
+                )));
+            }
+            SecondLock::NotNeeded => {
+                ui.label(theme::muted(t!(
+                    "Without Argus, the copy that runs this program has no network at all, so it needs no second lock."
+                )));
+            }
+            SecondLock::Impossible => {
+                ui.label(theme::muted(t!(
+                    "Windows sees the adapter of your tunnel as an ordinary network card, so a firewall rule cannot tell the tunnel apart. Here only Argus protects the app."
+                )));
+            }
+            SecondLock::FirewallOff => {
+                ui.label(
+                    RichText::new(t!(
+                        "Windows Firewall is switched off for the current network: its rules do not work now."
+                    ))
+                    .color(AMBER),
+                );
+            }
+            SecondLock::Advised => {
+                ui.label(theme::muted(t!(
+                    "Argus protects the app while it runs. A rule “Only through the tunnel” is a second lock that Windows keeps by itself: the app cannot go past the tunnel even while Argus is closed, is being updated, or has not started yet after the computer is switched on."
+                )));
+                ui.add_space(2.0);
+                if ui.add(theme::primary(t!("Add the second lock"))).clicked() {
+                    self.add_second_lock(app);
+                }
+            }
+        }
+    }
+
+    fn second_lock(&self, state: &AgentState, app: &ProtectedApp) -> SecondLock {
+        if app.console.as_ref().is_some_and(|c| c.runtime.is_some()) {
+            return SecondLock::NotNeeded;
+        }
+        let Some(Ok(firewall)) = &self.loader.firewall else {
+            return SecondLock::Unknown;
+        };
+        if firewall.profiles.iter().any(|p| p.active && !p.enabled) {
+            SecondLock::FirewallOff
+        } else if firewall.preset_of(&app.path) == Some(Preset::TunnelOnly) {
+            SecondLock::Set
+        } else if super::tunnel_looks_physical(state) {
+            SecondLock::Impossible
+        } else {
+            SecondLock::Advised
+        }
+    }
+
+    /// Opens the rules for the app on the firewall page, with "Only through the
+    /// tunnel" chosen unless rules of Argus say otherwise.
+    fn add_second_lock(&mut self, app: &ProtectedApp) {
+        self.firewall_ui
+            .edit_program(app.path.clone(), app.name.clone());
+        self.tab = Tab::Firewall;
+    }
+
+    /// What adding an app has done, and what is left to do.
+    fn added_notice(&mut self, ui: &mut Ui, state: &AgentState, app: &ProtectedApp) {
+        let lock = self.second_lock(state, app);
+        let mut understood = false;
+        let mut add_lock = false;
+        theme::notice(ui, GREEN, |ui| {
+            ui.label(RichText::new(tf!("“{}” is protected now.", app.name)).strong());
+            ui.label(t!(
+                "While Argus runs, the app reaches the internet only through the tunnel. Start it as usual: from the Start menu or a shortcut."
+            ));
+            if lock == SecondLock::Advised {
+                ui.label(t!(
+                    "One more step is worth taking: a second lock in Windows Firewall keeps the app off the direct way even while Argus is closed. Why, is told in the card “Windows Firewall” below."
+                ));
+            }
+            ui.horizontal(|ui| {
+                if lock == SecondLock::Advised {
+                    add_lock = ui.add(theme::primary(t!("Add the second lock"))).clicked();
+                }
+                understood = ui.add(theme::quiet(t!("Understood"))).clicked();
+            });
+        });
+        if add_lock {
+            self.add_second_lock(app);
+        }
+        if understood || add_lock {
+            self.app_added = None;
+        }
     }
 
     /// Start arguments and the other executables that belong to the app.

@@ -1,5 +1,5 @@
 //! Asks before quitting while protected apps run: without Argus they go online
-//! past the tunnel.
+//! past the tunnel, except console programs in a copy, which lose the network.
 
 use eframe::egui::{self, Color32, Frame, Id, Modal, RichText, Stroke};
 
@@ -21,11 +21,22 @@ impl Dashboard {
             return;
         }
         let running = running_apps(state);
-        let closing = self.controller.config().is_some_and(|config| {
+        let closing: Vec<String> = self.controller.config().map_or_else(Vec::new, |config| {
             let apps = config.apps.iter().filter(|app| running.contains(&app.name));
-            apps.into_iter()
-                .any(|app| config.on_agent_exit(app) == OnAgentExit::Terminate)
+            apps.filter(|app| config.on_agent_exit(app) == OnAgentExit::Terminate)
+                .map(|app| app.name.clone())
+                .collect()
         });
+        let in_copy = |name: &String| {
+            let app = state.apps.iter().find(|app| &app.name == name);
+            app.is_some_and(|app| app.in_copy)
+        };
+        let (offline, direct): (Vec<String>, Vec<String>) = running
+            .iter()
+            .filter(|name| !closing.contains(name))
+            .cloned()
+            .partition(in_copy);
+        let commands = state.apps.iter().any(|app| app.in_terminal);
         let frame = Frame::new()
             .fill(PANEL)
             .stroke(Stroke::new(1.0, STRONG_LINE))
@@ -47,19 +58,36 @@ impl Dashboard {
                     RichText::new(tf!("Running now: {}.", running.join(", "))).strong(),
                 );
                 ui.add_space(4.0);
-                ui.label(t!(
-                    "Without Argus they go online directly, past the tunnel. Close them first, or quit anyway."
-                ));
-                if closing {
-                    ui.label(RichText::new(t!(
-                        "Those that Argus started itself and that are set to close with it will close."
-                    ))
-                    .color(MUTED));
+                if !direct.is_empty() {
+                    ui.label(tf!(
+                        "Without Argus these go online directly, past the tunnel: {}. Close them first, or quit anyway.",
+                        direct.join(", ")
+                    ));
+                }
+                if !offline.is_empty() {
+                    ui.label(tf!(
+                        "These stay without network until Argus runs again: {}.",
+                        offline.join(", ")
+                    ));
+                }
+                if commands {
+                    ui.label(t!(
+                        "Protected commands in a terminal will not start until Argus runs again."
+                    ));
+                }
+                if !closing.is_empty() {
+                    ui.label(
+                        RichText::new(tf!(
+                            "These will close, because Argus started them and they are set to close with it: {}.",
+                            closing.join(", ")
+                        ))
+                        .color(MUTED),
+                    );
                 }
             }
             ui.add_space(16.0);
             ui.horizontal(|ui| {
-                if running.is_empty() {
+                if direct.is_empty() {
                     quit = ui.add(theme::primary(t!("Quit"))).clicked();
                     cancel = ui.add(theme::quiet(t!("Cancel"))).clicked();
                 } else {

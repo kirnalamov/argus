@@ -281,9 +281,12 @@ than saved addresses.
 The window only displays the shared state and sends commands, so protection does not
 depend on it. Closing it leaves the tray icon running. "Quit" runs the full exit
 sequence above before the program ends. While protected apps run, the window first
-names them and asks: without Argus they go online past the tunnel. The list follows
-the apps, so whoever closes them first sees it empty. A Windows shutdown or an update
-does not ask.
+names them and asks: without Argus they go online past the tunnel. Console programs in
+an interpreter copy are named apart, because their persistent block keeps them offline
+instead, and so are the apps that close with Argus. The list follows the apps, so
+whoever closes them first sees it empty. A Windows shutdown or an update does not ask.
+The same difference shows while protection is paused: a copy is "without network", not
+"without protection", and a command typed meanwhile says that protection is off.
 
 **Tray menu.** A right click opens a window drawn by Argus: status, exit and both times on
 top, then switches for the protection, the kill switch, the clock and the notices, then the
@@ -423,6 +426,16 @@ what each does. Argus cannot override a block there, and where outgoing traffic 
 blocked by default an app also needs an allow rule. The page of each app says whether
 it has one. That answer covers rules for programs, ports, addresses and adapters; rules
 for services, Store apps or single users are listed but not counted.
+
+The page of an app also offers the preset "Only through the tunnel" as a second lock:
+Windows keeps it by itself, so the app stays off cable and Wi-Fi while Argus is closed,
+updating or not yet started. It is not offered for a copy (offline without Argus anyway),
+when the tunnel adapter looks physical (the rule would cut the tunnel), or while the
+firewall is off for the current network. An app just added from the catalog or by its
+file gets a notice that says so. The firewall page opens with what it is and where its
+rules come from, and each rule tells who most likely made it: Windows (`@` resource
+groups), the tunnel client, Argus, a group policy, a Store app, the prompt of Windows
+that lets a program on the network (inbound allow, no group), or an installer.
 
 The page also edits, and only on an explicit click. Writing needs administrator rights;
 without them the editor is read-only and offers the restart. All COM work runs on the

@@ -135,6 +135,28 @@ pub fn access(rule: &Rule) -> Access {
     }
 }
 
+/// Who most likely made a rule, in one sentence. Windows does not record it, so this
+/// is told from the group, the name and the kind of the rule.
+pub fn origin(rule: &Rule) -> &'static str {
+    if is_vpn_rule(rule) {
+        t!("Made by your tunnel client: it is part of its protection against leaks.")
+    } else if rule.grouping == ARGUS_GROUP {
+        t!("Made in Argus.")
+    } else if rule.policy {
+        t!("Set by a group policy or a network administrator.")
+    } else if rule.grouping.starts_with('@') {
+        t!("Comes with Windows or with one of its components.")
+    } else if matches!(rule.scope, Scope::Store(_)) {
+        t!("Added by an app from the Microsoft Store when it was installed.")
+    } else if rule.direction == Direction::Inbound && rule.allow && rule.grouping.is_empty() {
+        t!(
+            "Most likely made when Windows asked whether to let the program on the network, the first time it was started."
+        )
+    } else {
+        t!("Added by a program when it was installed, or by hand.")
+    }
+}
+
 /// One change. Every rule that it names is searched again when it is carried out.
 // Changes are few and short-lived, so the size of the largest does not matter.
 #[allow(clippy::large_enum_variant)]
@@ -816,6 +838,33 @@ mod tests {
             ..own("a")
         };
         assert!(matches!(access(&all), Access::SwitchOnly(_)));
+    }
+
+    #[test]
+    fn the_origin_of_a_rule_is_told_from_its_group_and_kind() {
+        assert_eq!(origin(&own("a")), t!("Made in Argus."));
+        let windows = Rule {
+            grouping: "@FirewallAPI.dll,-28502".into(),
+            ..own("a")
+        };
+        assert_eq!(
+            origin(&windows),
+            t!("Comes with Windows or with one of its components.")
+        );
+        let asked = Rule {
+            grouping: String::new(),
+            allow: true,
+            ..rule("a", Direction::Inbound)
+        };
+        assert!(origin(&asked).starts_with("Most likely"));
+        let installed = Rule {
+            grouping: "Steam".into(),
+            ..own("a")
+        };
+        assert_eq!(
+            origin(&installed),
+            t!("Added by a program when it was installed, or by hand.")
+        );
     }
 
     #[test]

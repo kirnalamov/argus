@@ -6,8 +6,8 @@ use super::{Confirm, Dashboard, Form, Names, Nav, Page, Pending, describe};
 use crate::config::{Home, SecureRoute, TunnelSelector, is_other_version, newer_version};
 use crate::gui::Action;
 use crate::gui::firewall::{
-    ARGUS_GROUP, Access, Direction, Firewall, Hints, Op, Rule, Scope, access, profile_names,
-    protocol_name, risks, service_name,
+    ARGUS_GROUP, Access, Direction, Firewall, Hints, Op, Rule, Scope, access, origin,
+    profile_names, protocol_name, risks, service_name,
 };
 use crate::gui::theme::{self, AMBER, GREEN, MUTED, RED, TEXT};
 
@@ -126,6 +126,7 @@ impl Dashboard {
                             );
                         }
                     });
+                    ui.label(theme::muted(origin(&rule)));
                 });
                 let access = access(&rule);
                 if let Access::Locked(reason) | Access::SwitchOnly(reason) = access {

@@ -100,6 +100,9 @@ impl<'a> Head<'a> {
             _ => theme::RED,
         };
         let note = match &state.status {
+            Status::Paused if state.apps.iter().any(|app| app.in_copy) => Some(t!(
+                "The apps go online directly, console programs in a copy have no network"
+            )),
             Status::Paused => Some(t!("The apps go online directly")),
             Status::Stopped => Some(t!("Switch it on, or open Argus")),
             status => status.reason(),

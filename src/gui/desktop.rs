@@ -1295,6 +1295,7 @@ mod tests {
             processes: Vec::new(),
             closed: Some(closed.clone()),
             in_terminal: false,
+            in_copy: false,
             outside: Vec::new(),
         };
         state.apps = vec![app.clone()];

@@ -133,6 +133,9 @@ pub struct AppState {
     pub closed: Option<Closed>,
     /// Started by a command in a terminal.
     pub in_terminal: bool,
+    /// Runs in a copy of its interpreter, which has no network at all while Argus
+    /// is paused or closed.
+    pub in_copy: bool,
     /// Processes of a console program that run its script past Argus, in the
     /// original interpreter, without any protection.
     pub outside: Vec<ProcessId>,
@@ -203,6 +206,16 @@ impl ClosedWhy {
                 "The app gets the network once the tunnel or proxy is up and its exit is checked."
             ),
         }
+    }
+}
+
+/// Why a command typed in a terminal waits, short enough for one line there.
+fn wait_reason(status: &Status) -> String {
+    match status {
+        Status::Paused => t!("protection is off: switch it on in Argus").into(),
+        Status::PathDown(_) => t!("the tunnel is not connected").into(),
+        Status::Starting | Status::Checking => t!("Argus is checking the exit").into(),
+        status => status.to_string(),
     }
 }
 
@@ -1520,7 +1533,7 @@ impl Supervisor {
             let reason = if wrong_exit {
                 t!("the exit to the internet is not one this program may use").to_owned()
             } else {
-                self.status.to_string()
+                wait_reason(&self.status)
             };
             let app = &app.name;
             log::info!("{}", tf!("{app}: will start as soon as it is safe", app));
@@ -1696,6 +1709,7 @@ impl Supervisor {
                     processes,
                     closed: self.closed.get(&app.name).map(|(closed, _)| closed.clone()),
                     in_terminal: app.console.as_ref().is_some_and(|c| c.in_terminal),
+                    in_copy: app.console.as_ref().is_some_and(|c| c.runtime.is_some()),
                     outside: self.outside.get(&app.name).cloned().unwrap_or_default(),
                 }
             })

@@ -122,6 +122,9 @@ pub(super) fn describe(state: &AgentState, app: Option<&AppState>) -> (&'static 
             (t!("Frozen during the check"), AMBER)
         }
         (AppRun::Frozen, _) => (t!("Frozen"), RED),
+        (AppRun::Running, _) if state.status == Status::Paused && app.in_copy => {
+            (t!("No network while protection is off"), AMBER)
+        }
         (AppRun::Running, _) if state.status == Status::Paused => {
             (t!("Running without protection"), AMBER)
         }

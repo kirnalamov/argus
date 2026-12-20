@@ -498,6 +498,7 @@ mod tests {
             processes: Vec::new(),
             closed: None,
             in_terminal: false,
+            in_copy: false,
             outside: Vec::new(),
         }
     }

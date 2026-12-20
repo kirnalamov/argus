@@ -217,6 +217,7 @@ impl Dashboard {
         app.args = args;
         app.package = package;
         self.select(&app.name);
+        self.app_added = Some(app.name.clone());
         let mut config = config.clone();
         config.apps.push(app);
         actions.push(Action::Commit(Box::new(config)));

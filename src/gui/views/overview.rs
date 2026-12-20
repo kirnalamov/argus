@@ -277,7 +277,10 @@ impl Dashboard {
                 .widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, enabled, on, label));
             let hovered = response.hovered() || response.has_focus();
             power_button(ui.painter(), center, tone, hovered);
-            let hint = if on {
+            let copies = state.apps.iter().any(|app| app.in_copy);
+            let hint = if on && copies {
+                t!("Switch protection off. The apps will go online directly, and console programs that run in a copy will lose the network")
+            } else if on {
                 t!("Switch protection off. The apps will go online directly")
             } else {
                 label
@@ -345,6 +348,10 @@ impl Dashboard {
             }
             Status::Starting | Status::Checking => {
                 t!("The apps are frozen until the IP of the tunnel is confirmed. This usually takes a few seconds.")
+                    .into()
+            }
+            Status::Paused | Status::Stopped if state.apps.iter().any(|app| app.in_copy) => {
+                t!("The apps go online as usual, and console programs that run in a copy have no network. Press to let Argus watch over them again.")
                     .into()
             }
             Status::Paused | Status::Stopped => {

@@ -256,6 +256,9 @@ struct Dashboard {
     app_processes: Option<String>,
     /// A console program that was just added: its page explains how it is started.
     console_added: Option<String>,
+    /// An app that was just added from the catalog or by its file: its page says what
+    /// that has done.
+    app_added: Option<String>,
     /// "Country" is selected for an app, but no country yet.
     choosing_country: bool,
     new_ip: Option<views::NewIp>,
@@ -423,6 +426,7 @@ impl Dashboard {
             console_form: None,
             app_processes: None,
             console_added: None,
+            app_added: None,
             choosing_country: false,
             new_ip: None,
             ip_names: HashMap::new(),
@@ -895,6 +899,7 @@ mod tests {
             processes: Vec::new(),
             closed: None,
             in_terminal: false,
+            in_copy: false,
             outside: Vec::new(),
         }];
         rig.dashboard.obey(&ctx, TrayCommand::Quit, &state);

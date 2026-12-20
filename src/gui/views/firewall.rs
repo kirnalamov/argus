@@ -369,6 +369,20 @@ impl Dashboard {
         self.read_only_banner(ui, admin, actions);
         self.notice_banner(ui);
         self.outdated_banner(ui, firewall, admin);
+        CollapsingHeader::new(
+            RichText::new(t!("What this page is, and where the rules come from"))
+                .color(theme::ACCENT),
+        )
+        .id_salt("about")
+        .default_open(true)
+        .show(ui, |ui| {
+            theme::card(ui, |ui| {
+                for paragraph in about_the_page() {
+                    ui.label(paragraph);
+                    ui.add_space(2.0);
+                }
+            });
+        });
         theme::card(ui, |ui| defaults(ui, firewall));
         CollapsingHeader::new(RichText::new(t!("How it works")).color(theme::ACCENT))
             .id_salt("how")
@@ -647,6 +661,21 @@ impl Dashboard {
 }
 
 /// A short label in a frame that ends at `right`. Returns where it starts.
+/// What the page is, for whoever opens it for the first time.
+fn about_the_page() -> [&'static str; 3] {
+    [
+        t!(
+            "These are the rules of Windows Firewall, the protection built into Windows. It decides which programs may use the network at all."
+        ),
+        t!(
+            "Most rules were here before Argus: Windows, your tunnel client and other programs make them when they are installed, and Windows makes one when it asks whether to let a program on the network. Argus leaves them as they are. Open a rule to see what it does and who most likely made it."
+        ),
+        t!(
+            "Why it matters for Argus: Argus protects apps while it runs, and its own filters are not shown here. A rule “Only through the tunnel” is a second lock that Windows keeps by itself: the app cannot go past the tunnel even while Argus is closed, is being updated, or has not started yet after the computer is switched on."
+        ),
+    ]
+}
+
 fn pill(ui: &Ui, right: egui::Pos2, text: &str, color: Color32) -> f32 {
     let painter = ui.painter();
     let galley = painter.layout_no_wrap(text.to_owned(), FontId::proportional(12.0), color);
