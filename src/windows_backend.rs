@@ -169,6 +169,10 @@ impl SecurityBackend for WindowsBackend {
         Ok(())
     }
 
+    fn closed(&self) -> Vec<crate::backend::ClosedConnection> {
+        lock(&self.firewall).closed()
+    }
+
     fn filters_active(&self) -> Result<bool> {
         lock(&self.firewall).is_active()
     }

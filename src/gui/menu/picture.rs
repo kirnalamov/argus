@@ -178,7 +178,7 @@ pub(super) fn draw(
     if content.on_screen.is_some() {
         switches.push(vec![
             (Switch::Clock, t!("My clock on the screen")),
-            (Switch::Notices, t!("Announce a change of region")),
+            (Switch::Notices, t!("Show notifications")),
         ]);
     }
     let groups = switches.len() + usize::from(!apps.is_empty()) + 1;

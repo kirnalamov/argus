@@ -22,6 +22,8 @@ struct World {
     /// What to do to the tunnel while an app is being created.
     on_spawn: Option<fn(&mut World)>,
     filters_fail: bool,
+    /// Reported by the filters at the next look.
+    closed: Vec<ClosedConnection>,
     log: Vec<String>,
 }
 
@@ -157,6 +159,9 @@ impl SecurityBackend for Fake {
     }
     fn watch(&self, _: Notify) -> Result<Subscription> {
         Ok(Box::new(()))
+    }
+    fn closed(&self) -> Vec<ClosedConnection> {
+        std::mem::take(&mut self.world().closed)
     }
     fn find_running(&self, _: &[PathBuf]) -> Result<Vec<RunningProcess>> {
         Ok(self.world().running.clone())
@@ -310,6 +315,53 @@ impl Rig {
     fn app(&self) -> AppState {
         read(&self.supervisor.shared).apps[0].clone()
     }
+}
+
+fn closed_to(remote: &str) -> ClosedConnection {
+    ClosedConnection {
+        image: app_path(),
+        remote: Some(remote.parse().unwrap()),
+        lookup: false,
+    }
+}
+
+#[test]
+fn a_connection_past_the_tunnel_is_explained_once_in_a_while() {
+    let mut rig = Rig::protected();
+    rig.fake.world().closed = vec![
+        closed_to("142.251.127.95:443"),
+        closed_to("142.251.127.95:443"),
+    ];
+    rig.supervisor.evaluate();
+    let closed = rig.app().closed.unwrap();
+    assert_eq!(closed.why, ClosedWhy::PastTunnel);
+    assert_eq!((closed.count, closed.told), (2, 1));
+
+    // Local addresses and IPv6 are tried on the side: counted, never told.
+    rig.fake.world().closed = vec![closed_to("192.168.1.20:80"), closed_to("[2001:db8::1]:443")];
+    rig.supervisor.evaluate();
+    let closed = rig.app().closed.unwrap();
+    assert_eq!((closed.count, closed.told), (4, 1));
+}
+
+#[test]
+fn a_connection_closed_on_a_wrong_exit_says_so() {
+    let mut rig = Rig::protected();
+    rig.supervisor.config.apps[0].lock_mode = true;
+    rig.fake.world().closed = vec![closed_to("142.251.127.95:443")];
+    rig.supervisor.evaluate();
+    let closed = rig.app().closed.unwrap();
+    assert_eq!((closed.why, closed.told), (ClosedWhy::KillSwitch, 1));
+}
+
+#[test]
+fn connections_of_other_programs_are_not_counted() {
+    let mut rig = Rig::protected();
+    let mut other = closed_to("142.251.127.95:443");
+    other.image = std::env::temp_dir().join("argus-test-other.exe");
+    rig.fake.world().closed = vec![other];
+    rig.supervisor.evaluate();
+    assert_eq!(rig.app().closed, None);
 }
 
 #[test]

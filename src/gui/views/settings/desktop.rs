@@ -103,8 +103,10 @@ impl Dashboard {
         }
         save |= theme::switch_row(
             ui,
-            t!("Announce a change of region"),
-            t!("A short notification at the bottom right, once the new exit is verified"),
+            t!("Show notifications"),
+            t!(
+                "Short notifications at the bottom right: when a new exit is verified, and when Argus closes a connection of an app"
+            ),
             &mut shows.notify,
         );
         if shows.notify {

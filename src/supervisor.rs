@@ -6,6 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt;
+use std::net::{IpAddr, SocketAddr};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -15,8 +16,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::backend::{
-    BackendError, BackendEvent, ConsoleLaunch, FilterPolicy, ImageRules, ProcessId, Result,
-    RunningProcess, SecurePath, SecurityBackend, Subscription, secure_launch, secure_launch_with,
+    BackendError, BackendEvent, ClosedConnection, ConsoleLaunch, FilterPolicy, ImageRules,
+    ProcessId, Result, RunningProcess, SecurePath, SecurityBackend, Subscription, secure_launch,
+    secure_launch_with,
 };
 use crate::config::{self, Config, OnWrongExit, ProtectedApp, SecureRoute};
 use crate::geo_sync::ExitLocation;
@@ -24,6 +26,8 @@ use crate::verify::{CheckError, ExitCheck, ExitVerifier};
 
 /// Events are only hints, so the situation is also looked at this often.
 const POLL: Duration = Duration::from_secs(2);
+/// The same cause of closed connections is told again after this long.
+const RETELL: Duration = Duration::from_secs(10 * 60);
 /// Pause before repeating a check that did not pass.
 const RETRY: Duration = Duration::from_secs(5);
 /// A network change that left the path alone triggers a check after `SETTLE`, but
@@ -123,6 +127,94 @@ pub struct AppState {
     pub found: Vec<PathBuf>,
     /// Its processes and those they started, as last seen.
     pub processes: Vec<AppProcess>,
+    /// Connections that Argus did not let out, since the start.
+    pub closed: Option<Closed>,
+}
+
+/// Connections of an app that the filters closed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Closed {
+    /// Of the last one.
+    pub why: ClosedWhy,
+    pub remote: Option<SocketAddr>,
+    pub count: u32,
+    /// Grows whenever it is worth telling the user: on a new cause, and then at
+    /// most every [`RETELL`].
+    pub told: u32,
+}
+
+/// Why a connection was closed: what the app sees is only a refusal by Windows,
+/// such as WSAEACCES, "access forbidden by its access permissions".
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClosedWhy {
+    /// It went out past the tunnel, so its address is routed outside it.
+    PastTunnel,
+    /// It went out directly instead of through the proxy.
+    PastProxy,
+    /// It looked a name up itself, which would tell the network what it visits.
+    Lookup,
+    /// The exit does not fit the rule of the app.
+    WrongExit,
+    /// The kill switch is on.
+    KillSwitch,
+    /// There is no verified secure path yet.
+    NoPath,
+}
+
+impl ClosedWhy {
+    /// A few words, after "connection closed".
+    pub fn cause(self) -> &'static str {
+        match self {
+            Self::PastTunnel => t!("it went past the tunnel"),
+            Self::PastProxy => t!("it went past the proxy"),
+            Self::Lookup => t!("a name lookup past the proxy"),
+            Self::WrongExit => t!("this exit is not allowed for it"),
+            Self::KillSwitch => t!("its network is switched off"),
+            Self::NoPath => t!("no protected connection yet"),
+        }
+    }
+
+    /// What it means and what to do.
+    pub fn advice(self) -> &'static str {
+        match self {
+            Self::PastTunnel => t!(
+                "The tunnel client most likely sends this address directly, not through the tunnel: look at its exceptions (split tunneling, direct routes, lists of services). Until the address goes through the tunnel, the app cannot reach it."
+            ),
+            Self::PastProxy => t!(
+                "The app does not use the proxy for this connection. Set the proxy in its settings, or protect it with a tunnel."
+            ),
+            Self::Lookup => t!(
+                "The app looks names up itself instead of asking the proxy. Set it to resolve names through the proxy (SOCKS5 with remote DNS)."
+            ),
+            Self::WrongExit => t!(
+                "Switch to an exit that the rule allows, or change the rule on the page of the app."
+            ),
+            Self::KillSwitch => {
+                t!("The app has no network until it is switched on again in Argus.")
+            }
+            Self::NoPath => t!(
+                "The app gets the network once the tunnel or proxy is up and its exit is checked."
+            ),
+        }
+    }
+}
+
+/// Programs try IPv6 and local addresses on the side, and do without them.
+fn worth_telling(why: ClosedWhy, remote: Option<SocketAddr>) -> bool {
+    if why == ClosedWhy::Lookup {
+        return true;
+    }
+    let Some(IpAddr::V4(ip)) = remote.map(|remote| remote.ip()) else {
+        return false;
+    };
+    let shared = ip.octets()[0] == 100 && (ip.octets()[1] & 0xc0) == 64;
+    !(ip.is_private()
+        || ip.is_loopback()
+        || ip.is_link_local()
+        || ip.is_multicast()
+        || ip.is_broadcast()
+        || ip.is_unspecified()
+        || shared)
 }
 
 /// A process of an app.
@@ -383,6 +475,8 @@ struct Supervisor {
     applied: Option<Vec<Access>>,
     /// The last access written to the log, by app.
     logged: BTreeMap<String, Access>,
+    /// Closed connections by app, with the cause last told and when.
+    closed: BTreeMap<String, (Closed, Option<(ClosedWhy, Instant)>)>,
     /// Frozen although allowed to run, because a frozen app started them.
     collateral: HashSet<ProcessId>,
     launches: Vec<String>,
@@ -459,6 +553,7 @@ impl Supervisor {
             found: BTreeMap::new(),
             applied: None,
             logged: BTreeMap::new(),
+            closed: BTreeMap::new(),
             collateral: HashSet::new(),
             launches: Vec::new(),
             console_launches: Vec::new(),
@@ -606,6 +701,7 @@ impl Supervisor {
         self.backend.release_held(&seen);
         self.thaw_allowed();
         self.log_access();
+        self.take_closed();
         self.start_due_check();
         self.launch_waiting();
         self.publish();
@@ -648,6 +744,78 @@ impl Supervisor {
         self.current_check = None;
         self.freeze_now();
         self.set_status(Status::Failed(error.to_string()));
+    }
+
+    /// Explains the connections that the filters closed: once per cause, and then
+    /// at most every [`RETELL`], so that a busy app does not flood the log.
+    fn take_closed(&mut self) {
+        for connection in self.backend.closed() {
+            let Some(app) = self.owner(&connection.image) else {
+                continue;
+            };
+            let why = self.why_closed(app, &connection);
+            let name = app.name.clone();
+            let (closed, told) = self.closed.entry(name.clone()).or_insert((
+                Closed {
+                    why,
+                    remote: None,
+                    count: 0,
+                    told: 0,
+                },
+                None,
+            ));
+            closed.why = why;
+            closed.remote = connection.remote;
+            closed.count = closed.count.saturating_add(1);
+            let due = told.is_none_or(|(before, at)| before != why || at.elapsed() >= RETELL);
+            if !due || !worth_telling(why, connection.remote) {
+                continue;
+            }
+            closed.told += 1;
+            *told = Some((why, Instant::now()));
+            let remote = connection
+                .remote
+                .map_or_else(|| t!("a server").to_owned(), |remote| remote.to_string());
+            log::warn!(
+                "{}",
+                tf!(
+                    "{}: Argus closed a connection to {}: {}. {}",
+                    name,
+                    remote,
+                    why.cause(),
+                    why.advice()
+                )
+            );
+        }
+    }
+
+    /// The app that an executable belongs to, also one it started.
+    fn owner(&self, image: &Path) -> Option<&ProtectedApp> {
+        let is = |other: &Path| config::same_image(image, other);
+        let apps = || self.config.apps.iter();
+        if let Some(app) = apps().find(|app| app.images().any(|i| is(i))) {
+            return Some(app);
+        }
+        let (_, starters) = self.found.iter().find(|(found, _)| is(found))?;
+        apps().find(|app| {
+            app.images()
+                .any(|i| starters.iter().any(|s| config::same_image(i, s)))
+        })
+    }
+
+    fn why_closed(&self, app: &ProtectedApp, connection: &ClosedConnection) -> ClosedWhy {
+        if !self.is_open() {
+            return ClosedWhy::NoPath;
+        }
+        match self.access(app) {
+            Access::Offline => ClosedWhy::KillSwitch,
+            Access::WrongExitOffline | Access::WrongExitFrozen => ClosedWhy::WrongExit,
+            Access::Open => match &self.route {
+                Some((SecurePath::Proxy(_), _)) if connection.lookup => ClosedWhy::Lookup,
+                Some((SecurePath::Proxy(_), _)) => ClosedWhy::PastProxy,
+                _ => ClosedWhy::PastTunnel,
+            },
+        }
     }
 
     fn log_access(&mut self) {
@@ -1439,6 +1607,7 @@ impl Supervisor {
                         }),
                     found: found.map(|(image, _)| image.clone()).collect(),
                     processes,
+                    closed: self.closed.get(&app.name).map(|(closed, _)| closed.clone()),
                 }
             })
             .collect()

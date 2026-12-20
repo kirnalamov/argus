@@ -235,7 +235,7 @@ impl Shown {
         menu.append(&switch(CUT_OFF, text, running, self.lock_mode))?;
         if let Some((clock, notices)) = self.on_screen {
             menu.append(&switch(CLOCK, t!("My clock on the screen"), true, clock))?;
-            let text = t!("Announce a change of region");
+            let text = t!("Show notifications");
             menu.append(&switch(NOTICES, text, true, notices))?;
         }
         menu.append(&PredefinedMenuItem::separator())?;

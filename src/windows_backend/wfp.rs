@@ -4,9 +4,11 @@
 //! kernel, so the rules themselves can be tested without administrator rights.
 
 use std::collections::HashMap;
-use std::net::{IpAddr, SocketAddr};
+use std::ffi::c_void;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use windows_sys::Win32::Foundation::{
     ERROR_ACCESS_DENIED, ERROR_INVALID_HANDLE, ERROR_SUCCESS, FWP_E_ALREADY_EXISTS,
@@ -20,7 +22,9 @@ use windows_sys::Win32::System::Rpc::{
 use windows_sys::core::GUID;
 
 use super::{canonical_image, os_error, wide};
-use crate::backend::{BackendError, FilterPolicy, ImageRules, LocalProxy, Result, SecurePath};
+use crate::backend::{
+    BackendError, ClosedConnection, FilterPolicy, ImageRules, LocalProxy, Result, SecurePath,
+};
 use crate::config::same_image;
 
 /// Lives as long as the running agent, so a second one finds it and stops.
@@ -108,6 +112,27 @@ struct Filter {
     /// 0 to 15. Within our sublayer the heaviest matching filter decides.
     weight: u8,
     conditions: Vec<Condition>,
+}
+
+impl Filter {
+    /// The executable whose outbound connections this filter closes, and whether
+    /// they are name lookups.
+    fn closes(&self) -> Option<(&Path, bool)> {
+        if self.action != Action::Block || !Layer::OUTBOUND.contains(&self.layer) {
+            return None;
+        }
+        let image = self
+            .conditions
+            .iter()
+            .find_map(|condition| match condition {
+                Condition::App(image) => Some(image.as_path()),
+                _ => None,
+            })?;
+        let lookup = self.conditions.iter().any(
+            |condition| matches!(condition, Condition::RemotePort(port) if DNS_PORTS.contains(port)),
+        );
+        Some((image, lookup))
+    }
 }
 
 /// Per-app rules outweigh the system-wide ones. Otherwise the DNS permit would let
@@ -244,13 +269,31 @@ fn guard_plan(images: &[PathBuf]) -> Vec<Filter> {
 #[derive(Default)]
 pub struct Firewall {
     engine: Option<Engine>,
+    watched: Arc<Mutex<Watched>>,
 }
+
+/// What WFP reports about the filters, kept until the supervisor takes it.
+#[derive(Default)]
+struct Watched {
+    /// The filters that close outbound connections of protected executables, by
+    /// id: the executable as the policy named it, and whether lookups are closed.
+    filters: HashMap<u64, (PathBuf, bool)>,
+    closed: Vec<ClosedConnection>,
+}
+
+/// The supervisor takes them every few seconds. More would only repeat the same.
+const KEPT: usize = 200;
 
 impl Firewall {
     pub fn apply(&mut self, policy: &FilterPolicy) -> Result<()> {
         // Canonical paths make links and junctions resolve to the image path the
         // kernel sees. A missing file is left out: nothing can run from it, and one
         // program that was updated or removed must not leave all the others open.
+        let original_images: Vec<PathBuf> = policy
+            .images
+            .iter()
+            .map(|rules| rules.image.clone())
+            .collect();
         let policy = FilterPolicy {
             images: canonical_rules(&policy.images)?,
             path: match &policy.path {
@@ -262,6 +305,10 @@ impl Firewall {
             },
             ..policy.clone()
         };
+        let named: Vec<(PathBuf, PathBuf)> = original_images
+            .iter()
+            .filter_map(|image| Some((canonical_image(image).ok()?, image.clone())))
+            .collect();
         let filters = plan(&policy);
 
         if let Some(engine) = &mut self.engine {
@@ -276,13 +323,43 @@ impl Firewall {
                     );
                     self.engine = None;
                 }
-                result => return result,
+                Err(error) => return Err(error),
+                Ok(()) => {
+                    self.watch(&filters, &named);
+                    return Ok(());
+                }
             }
         }
         let mut engine = Engine::open()?;
         engine.replace(&filters)?;
+        engine.subscribe(&self.watched);
         self.engine = Some(engine);
+        self.watch(&filters, &named);
         Ok(())
+    }
+
+    /// Lets the reports of WFP name the executables as the policy did.
+    fn watch(&self, filters: &[Filter], named: &[(PathBuf, PathBuf)]) {
+        let Some(engine) = &self.engine else {
+            return;
+        };
+        let name = |image: &Path| {
+            let known = named
+                .iter()
+                .find(|(canonical, _)| same_image(canonical, image));
+            known.map_or_else(|| image.to_path_buf(), |(_, name)| name.clone())
+        };
+        let filters = engine.filter_ids.iter().zip(filters);
+        let filters = filters.filter_map(|(id, filter)| {
+            let (image, lookup) = filter.closes()?;
+            Some((*id, (name(image), lookup)))
+        });
+        lock_watched(&self.watched).filters = filters.collect();
+    }
+
+    /// Connections closed since the last call.
+    pub fn closed(&self) -> Vec<ClosedConnection> {
+        std::mem::take(&mut lock_watched(&self.watched).closed)
     }
 
     /// Whether the filters applied last are still in place.
@@ -313,6 +390,7 @@ impl Firewall {
     /// Closing a dynamic session makes the kernel delete everything it added.
     pub fn remove(&mut self) {
         self.engine = None;
+        lock_watched(&self.watched).filters.clear();
     }
 }
 
@@ -383,6 +461,8 @@ fn session_lost(error: &BackendError) -> bool {
 struct Engine {
     handle: HANDLE,
     filter_ids: Vec<u64>,
+    /// The subscription to reports of closed connections, and what it fills.
+    reports: Option<(HANDLE, Arc<Mutex<Watched>>)>,
 }
 
 // SAFETY: a WFP engine handle is an RPC context handle that is not tied to the
@@ -391,6 +471,10 @@ unsafe impl Send for Engine {}
 
 impl Drop for Engine {
     fn drop(&mut self) {
+        if let Some((reports, _)) = self.reports.take() {
+            // SAFETY: a subscription of this live engine. No callback runs after it.
+            unsafe { FwpmNetEventUnsubscribe0(self.handle, reports) };
+        }
         // SAFETY: `handle` came from FwpmEngineOpen0 and is closed only here.
         let status = unsafe { FwpmEngineClose0(self.handle) };
         if status != ERROR_SUCCESS {
@@ -446,7 +530,35 @@ impl Engine {
         Ok(Self {
             handle,
             filter_ids: Vec::new(),
+            reports: None,
         })
+    }
+
+    /// Asks WFP to report the connections that filters close. Without it Argus
+    /// only cannot say why an app has no network, so a failure is not an error.
+    fn subscribe(&mut self, watched: &Arc<Mutex<Watched>>) {
+        let mut template = FWPM_NET_EVENT_ENUM_TEMPLATE0::default();
+        let subscription = FWPM_NET_EVENT_SUBSCRIPTION0 {
+            enumTemplate: &raw mut template,
+            ..Default::default()
+        };
+        let mut reports = null_mut();
+        // SAFETY: the structures outlive the call. `watched` stays alive in `self`
+        // until the subscription ends in `drop`.
+        let status = unsafe {
+            FwpmNetEventSubscribe0(
+                self.handle,
+                &raw const subscription,
+                Some(on_report),
+                Arc::as_ptr(watched).cast(),
+                &raw mut reports,
+            )
+        };
+        if status == ERROR_SUCCESS {
+            self.reports = Some((reports, watched.clone()));
+        } else {
+            log::debug!("FwpmNetEventSubscribe0 failed: {status:#x}");
+        }
     }
 
     /// The persistent provider and sublayer, unless an earlier run made them.
@@ -753,6 +865,64 @@ impl Drop for Transaction {
     }
 }
 
+fn lock_watched(watched: &Mutex<Watched>) -> std::sync::MutexGuard<'_, Watched> {
+    watched.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Called by WFP on a thread of its own for every event it collects.
+unsafe extern "system" fn on_report(context: *mut c_void, event: *const FWPM_NET_EVENT1) {
+    // SAFETY: `context` is the `Mutex<Watched>` given to FwpmNetEventSubscribe0,
+    // alive until the subscription ends, and `event` is valid during the call.
+    let (watched, event) = unsafe { (&*context.cast::<Mutex<Watched>>(), &*event) };
+    if event.r#type != FWPM_NET_EVENT_TYPE_CLASSIFY_DROP {
+        return;
+    }
+    // SAFETY: the type says which member of the union is set.
+    let drop = unsafe { event.Anonymous.classifyDrop };
+    if drop.is_null() {
+        return;
+    }
+    // SAFETY: checked for null, and valid during the call.
+    let filter = unsafe { (*drop).filterId };
+    let mut watched = lock_watched(watched);
+    let Some((image, lookup)) = watched.filters.get(&filter).cloned() else {
+        return;
+    };
+    if watched.closed.len() < KEPT {
+        watched.closed.push(ClosedConnection {
+            image,
+            remote: remote_of(&event.header),
+            lookup,
+        });
+    }
+}
+
+fn remote_of(header: &FWPM_NET_EVENT_HEADER1) -> Option<SocketAddr> {
+    let has = |flag| header.flags & flag != 0;
+    if !has(FWPM_NET_EVENT_FLAG_IP_VERSION_SET) || !has(FWPM_NET_EVENT_FLAG_REMOTE_ADDR_SET) {
+        return None;
+    }
+    let ip = match header.ipVersion {
+        FWP_IP_VERSION_V4 => {
+            // SAFETY: the IP version says that this member of the union is set.
+            let bits = unsafe { header.Anonymous2.remoteAddrV4 };
+            IpAddr::V4(Ipv4Addr::from_bits(bits))
+        }
+        FWP_IP_VERSION_V6 => {
+            // SAFETY: the IP version says that this member of the union is set.
+            let bytes = unsafe { header.Anonymous2.remoteAddrV6.byteArray16 };
+            IpAddr::from(bytes)
+        }
+        _ => return None,
+    };
+    let port = if has(FWPM_NET_EVENT_FLAG_REMOTE_PORT_SET) {
+        header.remotePort
+    } else {
+        0
+    };
+    Some(SocketAddr::new(ip, port))
+}
+
 /// WFP's identifier for an executable: its lowercase NT device path.
 struct AppId(*mut FWP_BYTE_BLOB);
 
@@ -850,6 +1020,25 @@ mod tests {
             images: vec![app(true, false)],
             guard_dns: false,
         }
+    }
+
+    #[test]
+    fn closed_connections_are_traced_to_outbound_blocks_of_apps() {
+        let closing = |policy: &FilterPolicy| -> Vec<(PathBuf, bool)> {
+            let plan = plan(policy);
+            let closes = plan.iter().filter_map(Filter::closes);
+            closes
+                .map(|(image, lookup)| (image.to_owned(), lookup))
+                .collect()
+        };
+        // Its block on both connect layers. Inbound refusals are no failures of it.
+        assert_eq!(
+            closing(&policy()),
+            [(APP.into(), false), (APP.into(), false)]
+        );
+        let proxy = closing(&proxy_policy());
+        assert!(proxy.iter().all(|(image, _)| *image == Path::new(APP)));
+        assert!(proxy.iter().any(|(_, lookup)| *lookup), "{proxy:?}");
     }
 
     /// `port` is the remote port on connect layers and the local one on accept.

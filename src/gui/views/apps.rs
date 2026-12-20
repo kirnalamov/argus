@@ -184,6 +184,29 @@ impl Dashboard {
             ui.label(RichText::new(text).color(color));
             ui.label(theme::muted(describe_rule(state, editor.old, &editor.app)));
         });
+        if let Some(closed) = live
+            .and_then(|live| live.closed.as_ref())
+            .filter(|c| c.told > 0)
+        {
+            theme::notice(ui, AMBER, |ui| {
+                let remote = closed
+                    .remote
+                    .map_or_else(|| t!("a server").to_owned(), |remote| remote.to_string());
+                ui.label(
+                    RichText::new(tf!(
+                        "Argus closed a connection to {}: {}",
+                        remote,
+                        closed.why.cause()
+                    ))
+                    .strong(),
+                );
+                ui.label(closed.why.advice());
+                ui.label(theme::muted(tf!(
+                    "The app itself sees only a refusal of Windows, such as “access forbidden by its access permissions”. Connections closed since the start: {}.",
+                    closed.count
+                )));
+            });
+        }
         if self.console_added.as_deref() == Some(editor.app.name.as_str())
             && let Some(console) = &editor.app.console
         {

@@ -1,16 +1,17 @@
-//! What Argus shows outside its window: the user's own time, and a notice once
-//! everything fits a new exit region.
+//! What Argus shows outside its window: the user's own time, a notice once
+//! everything fits a new exit region, and one when Argus closed a connection.
 //!
 //! These are plain layered windows in their own thread, so they also work while the
 //! dashboard is hidden. The clock lets every click through, except while the user is
 //! moving it.
 
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use super::clock::{self, Place};
 use crate::config::DesktopConfig;
 use crate::geo_sync::country_name;
-use crate::supervisor::{AgentState, Status};
+use crate::supervisor::{AgentState, Closed, Status};
 
 /// What the windows show, as far as the dashboard decides it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -98,7 +99,64 @@ fn notice_corner(
 pub struct Notice {
     pub title: String,
     pub text: String,
+    /// The flag before the text. None if empty.
     pub country: String,
+    /// Something did not work, rather than news.
+    pub warning: bool,
+}
+
+/// Notices when Argus closed connections of an app, as often as the supervisor
+/// finds it worth telling.
+#[derive(Debug, Default)]
+pub struct ClosedWatch {
+    told: HashMap<String, u32>,
+}
+
+impl ClosedWatch {
+    pub fn changed(&mut self, state: &AgentState) -> Option<Notice> {
+        let mut notice = None;
+        for app in &state.apps {
+            let Some(closed) = &app.closed else {
+                continue;
+            };
+            let known = self.told.insert(app.name.clone(), closed.told);
+            if closed.told > known.unwrap_or(0) {
+                notice = Some(closed_notice(&app.name, closed));
+            }
+        }
+        notice
+    }
+}
+
+/// The notice has room for about this many letters in a line.
+const LINE: usize = 40;
+
+fn closed_notice(app: &str, closed: &Closed) -> Notice {
+    let app = shorten(app, 18);
+    let cause = closed.why.cause();
+    let mut text: String = cause.chars().take(1).flat_map(char::to_uppercase).collect();
+    text.extend(cause.chars().skip(1));
+    if let Some(remote) = closed.remote {
+        let with_address = format!("{text} · {}", remote.ip());
+        if with_address.chars().count() <= LINE {
+            text = with_address;
+        }
+    }
+    Notice {
+        title: tf!("{}: connection closed", app),
+        text: shorten(&text, LINE),
+        country: String::new(),
+        warning: true,
+    }
+}
+
+fn shorten(text: &str, letters: usize) -> String {
+    if text.chars().count() <= letters {
+        return text.to_owned();
+    }
+    let mut short: String = text.chars().take(letters - 1).collect();
+    short.push('…');
+    short
 }
 
 /// Notices when the region of the exit has changed and everything fits it.
@@ -141,6 +199,7 @@ impl RegionWatch {
             title: t!("New exit, all is well").into(),
             text,
             country: exit.country.clone(),
+            warning: false,
         })
     }
 }
@@ -396,6 +455,7 @@ pub(super) mod windows {
         let mut backdrop = Backdrop::default();
         let mut notice_window: Option<Surface> = None;
         let mut watch = RegionWatch::default();
+        let mut closed_watch = ClosedWatch::default();
         let mut waiting: Option<Notice> = None;
         let mut showing: Option<Showing> = None;
         let mut looked_at: Option<Instant> = None;
@@ -433,6 +493,7 @@ pub(super) mod windows {
                     title: t!("This is what a notification looks like").into(),
                     text: t!("Click it to open Argus").into(),
                     country: exit.map_or("NL".into(), |exit| exit.country.clone()),
+                    warning: false,
                 });
                 showing = None;
                 notice_window = None;
@@ -442,7 +503,9 @@ pub(super) mod windows {
             if is_due || known != wishes {
                 looked_at = Some(Instant::now());
                 known = wishes.clone();
-                if let Some(notice) = watch.changed(&state(), wishes.syncs) {
+                let now = state();
+                let notice = watch.changed(&now, wishes.syncs);
+                if let Some(notice) = notice.or_else(|| closed_watch.changed(&now)) {
                     waiting = wishes.shows.notify.then_some(notice);
                 }
                 let shows = &wishes.shows;
@@ -1030,6 +1093,7 @@ pub(super) mod windows {
     const INK: [f32; 3] = [0.07, 0.085, 0.08];
     const SOFT_INK: [f32; 3] = [0.2, 0.22, 0.21];
     const GREEN: [f32; 3] = [47.0 / 255.0, 201.0 / 255.0, 138.0 / 255.0];
+    const AMBER: [f32; 3] = [240.0 / 255.0, 182.0 / 255.0, 78.0 / 255.0];
 
     #[derive(Debug, Clone, Copy)]
     pub(super) struct ClockStyle {
@@ -1138,7 +1202,8 @@ pub(super) mod windows {
         let radius = 18.0 * scale;
         canvas.rectangle(frame, radius, [0.055, 0.067, 0.063], 0.96);
         canvas.add_shadow(around * 0.55, 0.26);
-        canvas.outline(frame, radius, scale.max(1.0), GREEN, 0.45);
+        let edge = if notice.warning { AMBER } else { GREEN };
+        canvas.outline(frame, radius, scale.max(1.0), edge, 0.45);
         let at = |x: f32, y: f32| (around + x * scale, around + y * scale);
         let (x, y) = at(15.0, 15.0);
         let side = 58.0 * scale;
@@ -1190,6 +1255,41 @@ mod tests {
             synced: Some(exit),
             ..AgentState::stopped()
         }
+    }
+
+    #[test]
+    fn a_closed_connection_is_announced_each_time_it_is_told() {
+        use crate::supervisor::{Access, AppRun, AppState, ClosedWhy};
+        let mut state = protected("NL", None);
+        let mut closed = Closed {
+            why: ClosedWhy::PastTunnel,
+            remote: Some("142.251.127.95:443".parse().unwrap()),
+            count: 3,
+            told: 1,
+        };
+        let mut app = AppState {
+            name: "agy".into(),
+            run: AppRun::Running,
+            access: Access::Open,
+            waiting: false,
+            found: Vec::new(),
+            processes: Vec::new(),
+            closed: Some(closed.clone()),
+        };
+        state.apps = vec![app.clone()];
+        let mut watch = ClosedWatch::default();
+        let notice = watch.changed(&state).unwrap();
+        assert_eq!(notice.title, "agy: connection closed");
+        assert_eq!(notice.text, "It went past the tunnel · 142.251.127.95");
+        assert!(notice.warning);
+        closed.count = 9;
+        app.closed = Some(closed.clone());
+        state.apps = vec![app.clone()];
+        assert_eq!(watch.changed(&state), None, "counted, not told");
+        closed.told = 2;
+        app.closed = Some(closed);
+        state.apps = vec![app];
+        assert!(watch.changed(&state).is_some());
     }
 
     #[test]
@@ -1335,6 +1435,7 @@ mod tests {
             title: "New exit, all is well".into(),
             text: "Netherlands, time 19:54".into(),
             country: "NL".into(),
+            warning: false,
         };
         let mut clock = |is_left, is_moving, is_dark| {
             let style = windows::ClockStyle {

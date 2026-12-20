@@ -1,6 +1,7 @@
 //! The OS-independent contract every platform backend implements, and the
 //! launch sequence built on top of it.
 
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
 use crate::config::{Config, HomeRegion, OnAgentExit, ProtectedApp, SecureRoute};
@@ -209,6 +210,16 @@ pub struct RunningProcess {
     pub parent: Option<ProcessId>,
 }
 
+/// A connection that the filters of Argus did not let out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClosedConnection {
+    /// The executable as the policy named it.
+    pub image: PathBuf,
+    pub remote: Option<SocketAddr>,
+    /// A name lookup, which may not go past the proxy.
+    pub lookup: bool,
+}
+
 /// Only hints to look again. They carry no details, because by the time they are
 /// handled the situation may have changed once more.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -301,6 +312,12 @@ pub trait SecurityBackend: Send + Sync {
     /// Calls `notify` on changes until the result is dropped. Processes are
     /// reported only for apps launched after this call.
     fn watch(&self, notify: Notify) -> Result<Subscription>;
+
+    /// Outbound connections of protected executables that the filters closed since
+    /// the last call. Systems that cannot tell return none.
+    fn closed(&self) -> Vec<ClosedConnection> {
+        Vec::new()
+    }
 
     // Tier 3: freezing.
 
