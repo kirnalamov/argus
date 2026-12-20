@@ -21,6 +21,24 @@ Argus — локальный kill switch для отдельных програ�
 `src/backend.rs` (трейт `SecurityBackend`), `src/windows_backend/` (WFP, процессы,
 события), `src/gui.rs` и `src/gui/` (дашборд и трей, фича `gui`), `src/config.rs`.
 
+## Артефакты в Claude (макеты и материалы)
+
+Не в репозитории: это артефакты в аккаунте пользователя, ссылки открываются только у
+него. Находи их через `list_artifacts` (запрос `Argus`), перед правкой бери живую версию
+(`get_artifact` / `list_files`) и передавай её в `base_version`.
+
+| Что | Ссылка |
+|---|---|
+| Макет нового интерфейса приложения: вкладки, «Браузеры», процессы, обновление, консольные программы | [Argus: новый интерфейс](https://claude.ai/artifact/FsTVeKxXkR8T2oD6LvVYtb) |
+| Макет расширения для браузера: попап, новое правило, уведомления | [Argus: расширение для браузера](https://claude.ai/artifact/6SSQTp5bDrAvSu5JmnYG2H) |
+| Карточки для Telegram | [Argus: карточки для Telegram](https://claude.ai/artifact/MDwvYaarZr6FfiJidHTykx) |
+| Рекламный ролик | [Рекламный ролик Argus](https://claude.ai/artifact/YP3rq5U3mp1LcLQro9FgpQ) |
+
+Макеты — холсты типа Design: экраны в файлах `*.dc.html`, правь их через `list_files` /
+`read_file` и публикуй `publish_files` в режиме patch. В макетах только адреса из
+документационных диапазонов (203.0.113.x, 198.51.100.x, 192.0.2.x), никаких настоящих
+IP пользователя; в публичных материалах вместо «VPN» — «туннель» или «внутренняя сеть».
+
 ## Граф кода (graphify)
 
 В проекте используется [graphify](https://github.com/Graphify-Labs/graphify): граф
