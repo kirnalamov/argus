@@ -127,19 +127,46 @@ fn traffic_is_confined_to_the_bound_interface() {
 
 #[test]
 #[ignore = "needs administrator rights"]
-fn a_failed_update_keeps_the_previous_rules() {
+fn a_missing_file_leaves_the_other_rules_in_force() {
     let backend = backend();
     backend.apply_filters(&policy(None)).unwrap();
-    let mut broken = policy(Some(default_interface()));
-    broken.images.push(ImageRules {
+    let mut gone = policy(None);
+    gone.images.push(ImageRules {
         image: r"C:\does\not\exist.exe".into(),
         online: true,
         allow_loopback: true,
     });
-    assert!(backend.apply_filters(&broken).is_err());
+    backend.apply_filters(&gone).unwrap();
     assert!(blocked(9) && backend.filters_active().unwrap());
     backend.remove_filters().unwrap();
     assert!(!backend.filters_active().unwrap());
+}
+
+#[test]
+#[ignore = "needs administrator rights"]
+fn closed_connections_are_reported_with_their_address() {
+    let backend = backend();
+    backend.apply_filters(&policy(None)).unwrap();
+    backend.closed();
+    assert!(blocked(443));
+    let remote = (REMOTE, 443).into();
+    let mut reported = Vec::new();
+    for _ in 0..50 {
+        reported.extend(backend.closed());
+        if reported.iter().any(|closed| closed.remote == Some(remote)) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    backend.remove_filters().unwrap();
+    let closed = reported.iter().find(|closed| closed.remote == Some(remote));
+    let closed = closed.unwrap_or_else(|| {
+        panic!(
+            "not reported: {reported:?}. Does WFP collect events? netsh wfp show options netevents"
+        )
+    });
+    assert_eq!(closed.image, std::env::current_exe().unwrap());
+    assert!(!closed.lookup);
 }
 
 #[test]
