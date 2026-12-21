@@ -25,18 +25,11 @@ newer) and Firefox 128 or newer. It is Manifest V3 and needs no build step.
 
 ## Install for testing
 
-1. **Let the browser start Argus.** Browsers start a native messaging host only if the
-   registry of the current user names it. In PowerShell, from the folder of the
-   repository:
-
-   ```powershell
-   powershell -ExecutionPolicy Bypass -File extension\register-host.ps1
-   ```
-
-   It registers the installed `C:\Program Files\Argus\Argus.exe`. For a build of your
-   own, pass `-Argus C:\path\to\argus-gui.exe`: the browser must start the same file as
-   the running Argus, or Argus does not answer. `-Remove` takes everything away again.
-   Nothing needs administrator rights.
+1. **Start Argus** with this version, with administrator rights as usual. It registers
+   itself with Chrome, Edge, Brave, Chromium and Firefox for the user of the desktop, so
+   that they start this very file for the extension. If another copy of Argus was
+   registered, for example a build of your own, the running one takes over. Removing
+   Argus takes the registration back.
 
 2. **Chrome, Edge, Brave:** open `chrome://extensions` (`edge://extensions` in Edge),
    switch on developer mode, choose **Load unpacked** and pick the `extension` folder.
@@ -48,8 +41,11 @@ newer) and Firefox 128 or newer. It is Manifest V3 and needs no build step.
    closes. If sites are not closed, allow the extension to access all sites in
    `about:addons` → Argus → Permissions.
 
-4. Start Argus with this version (the running Argus must have the pipe
-   `\\.\pipe\argus-browser`, which came with it), open the popup and add a site.
+4. Open the popup and add a site.
+
+If the popup says that the browser started another copy of Argus, a host from before is
+still running. Argus has corrected the registration by then; reload the extension or
+restart the browser. The journal of Argus names the file.
 
 ## How it is built
 
@@ -62,7 +58,6 @@ newer) and Firefox 128 or newer. It is Manifest V3 and needs no build step.
 | `blocked.html`, `blocked.js` | The page in place of a closed site |
 | `style.css`, `blocked.css` | The look of Argus: colors, Geologica and Golos Text |
 | `demo.js` | States for a look without a browser: serve the folder and open `popup.html?demo=wrong` |
-| `register-host.ps1` | The registration of the host for the current user |
 
 The protocol is in `src/browser.rs`. Tests of the shared logic:
 
@@ -89,6 +84,8 @@ always does. A new language needs a folder in `_locales` and its code in `LANGUA
 - The extension may add rules and narrow them, never widen them: a new exit for a
   site that already has a rule, or a rule without the subdomains it used to cover, is
   changed only in the settings of Argus.
+- Argus registers itself for the user only, which an organization can forbid by a policy
+  of the browser.
 - Per-site cookies and geolocation from the mockup are not there yet, and neither are
   the notices in the corner of the page.
 - Rules are added from the extension and removed in `config.toml`; the dashboard does

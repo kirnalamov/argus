@@ -19,7 +19,7 @@ use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Shell::{FOLDERID_ProgramFiles, KF_FLAG_DEFAULT, SHGetKnownFolderPath};
 use windows::core::{BSTR, Error, GUID};
 
-use super::process::{is_elevated, user_sid};
+use super::process::{end_others, is_elevated, user_sid};
 use super::{check_protected, create_protected_directory, setup};
 use crate::backend::{BackendError, Result};
 use crate::config::same_image;
@@ -236,8 +236,11 @@ pub(super) fn install(
         let context = || tf!("copying Argus to {}", target.display());
         let fresh = target.with_extension("new");
         std::fs::copy(own, &fresh).map_err(io_failed(context()))?;
-        let exchanged =
-            before().and_then(|()| std::fs::rename(&fresh, target).map_err(io_failed(context())));
+        // Browsers keep the old one running for the extension, and with that the file.
+        // They start the new one by themselves.
+        let exchanged = before()
+            .and_then(|()| end_others(target))
+            .and_then(|()| std::fs::rename(&fresh, target).map_err(io_failed(context())));
         if exchanged.is_err() {
             let _ = std::fs::remove_file(&fresh);
         }

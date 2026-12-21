@@ -17,10 +17,14 @@ use windows_sys::Win32::System::Threading::{
     CREATE_BREAKAWAY_FROM_JOB, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 
+use super::browser_host;
 use super::pipe::{Connect, connect};
 use super::process::{
     ancestor_images, desktop_user_sid, open_process, process_image, process_user,
 };
+use super::setup::is_argus;
+use crate::backend::BackendError;
+use crate::browser::host::Told;
 use crate::browser::{
     self, BrowserSeen, Desk, Duplex, HostSystem, PipeReply, PipeRequest, Problem, Snapshot, line_of,
 };
@@ -38,11 +42,15 @@ const AGAIN: Duration = Duration::from_secs(10);
 /// Where requests go.
 static DESK: Mutex<Option<Arc<dyn Desk>>> = Mutex::new(None);
 static SERVER: Once = Once::new();
+/// Refusals that are in the journal.
+static TOLD: Told = Told::new();
 
-/// Answers the browser extension from now on. The first call starts listening.
+/// Answers the browser extension from now on. The first call starts listening, and makes
+/// the browsers start this very file as the host.
 pub fn serve(desk: Arc<dyn Desk>) {
     *super::lock(&DESK) = Some(desk);
     SERVER.call_once(|| {
+        browser_host::register_at_start();
         std::thread::spawn(|| {
             if let Err(error) = super::pipe::listen(PIPE, answer) {
                 log::error!(
@@ -61,15 +69,13 @@ fn answer(pipe: OwnedHandle) {
     };
     let browser = match check_client(&pipe) {
         Ok(browser) => browser,
-        Err(text) => {
-            log::warn!(
-                "{}",
-                tf!(
-                    "a program asked for the state of Argus in the name of the browser extension and was refused: {text}",
-                    text
-                )
-            );
-            reply(Some(text));
+        Err(refusal) => {
+            // Before the answer, so that the browser finds the right file next time.
+            let text = refusal.explain(browser_host::register);
+            if TOLD.is_new(&text) {
+                log::warn!("{text}");
+            }
+            reply(Some(refusal.reason()));
             return;
         }
     };
@@ -120,13 +126,61 @@ fn watch(desk: &dyn Desk, mut pipe: &File, browser: Option<&PathBuf>) {
     }
 }
 
+/// Why a client of the pipe gets no answer.
+enum Refusal {
+    /// The browser started an Argus that is not the running one, for example because it
+    /// was registered before Argus was installed.
+    OtherCopy(PathBuf),
+    Other(String),
+}
+
+impl Refusal {
+    /// For the host, which passes it on to the extension.
+    fn reason(&self) -> String {
+        match self {
+            Self::OtherCopy(image) => tf!("{} is not the running Argus", image.display()),
+            Self::Other(text) => text.clone(),
+        }
+    }
+
+    /// For the journal. `register` corrects what the browsers start.
+    fn explain(&self, register: impl FnOnce() -> Result<bool, BackendError>) -> String {
+        match self {
+            Self::OtherCopy(image) => match register() {
+                Ok(_) => tf!(
+                    "the browser started another copy of Argus for its extension, so the extension got no answer: {}. The browsers are now registered to start this Argus. If the extension does not connect by itself, reload it or restart the browser",
+                    image.display()
+                ),
+                Err(error) => {
+                    let image = image.display();
+                    tf!(
+                        "the browser started another copy of Argus for its extension, so the extension got no answer: {image}. Argus could not register itself with the browsers instead: {error}",
+                        image,
+                        error
+                    )
+                }
+            },
+            Self::Other(text) => tf!(
+                "a program asked for the state of Argus in the name of the browser extension and was refused: {text}",
+                text
+            ),
+        }
+    }
+}
+
+impl From<String> for Refusal {
+    fn from(text: String) -> Self {
+        Self::Other(text)
+    }
+}
+
 /// The host is Argus.exe itself, run by the user of the desktop. Returns the browser
 /// that started it, if it can be found.
-fn check_client(pipe: &File) -> Result<Option<PathBuf>, String> {
+fn check_client(pipe: &File) -> Result<Option<PathBuf>, Refusal> {
     let mut pid = 0;
     // SAFETY: a connected pipe and a valid out pointer.
     if unsafe { GetNamedPipeClientProcessId(pipe.as_raw_handle(), &raw mut pid) } == 0 {
-        return Err(std::io::Error::last_os_error().to_string());
+        return Err(std::io::Error::last_os_error().to_string().into());
     }
     let client = open_process(pid, PROCESS_QUERY_LIMITED_INFORMATION)
         .map_err(|e| e.to_string())?
@@ -134,11 +188,17 @@ fn check_client(pipe: &File) -> Result<Option<PathBuf>, String> {
     let image = process_image(&client).map_err(|e| e.to_string())?;
     let own = std::env::current_exe().map_err(|e| e.to_string())?;
     if !same_image(&image, &own) {
-        return Err(tf!("{} is not Argus", image.display()));
+        return Err(if is_argus(&image) {
+            Refusal::OtherCopy(image)
+        } else {
+            tf!("{} is not Argus", image.display()).into()
+        });
     }
     let user = process_user(&client).map_err(|e| e.to_string())?;
     if desktop_user_sid().is_ok_and(|desktop| desktop != user) {
-        return Err(t!("the browser runs as another user").into());
+        return Err(Refusal::Other(
+            t!("the browser runs as another user").into(),
+        ));
     }
     // Chromium: browser, cmd.exe, host. Firefox: browser, host.
     let ancestors = ancestor_images(pid, 3);
@@ -184,5 +244,30 @@ impl HostSystem for System {
         if started.is_err() {
             let _ = std::process::Command::new(&program).spawn();
         }
+    }
+
+    /// The main thread waits for the browser, which would keep this process for good.
+    fn leave(&self) {
+        std::process::exit(0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_journal_names_the_other_copy_and_what_became_of_the_registration() {
+        let copy = Refusal::OtherCopy(r"C:\Downloads\Argus.exe".into());
+        let corrected = copy.explain(|| Ok(true));
+        // Also if the start of Argus has corrected it before.
+        assert_eq!(corrected, copy.explain(|| Ok(false)));
+        assert!(corrected.contains(r"C:\Downloads\Argus.exe"));
+        assert!(corrected.contains("now registered"));
+        let failed = copy.explain(|| Err(BackendError::InvalidArgument("no access".into())));
+        assert!(failed.contains("no access") && !failed.contains("now registered"));
+        // Nothing is registered for a program that is no Argus.
+        let other = Refusal::Other("other.exe".into());
+        assert!(other.explain(|| unreachable!()).contains("other.exe"));
     }
 }

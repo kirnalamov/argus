@@ -29,6 +29,14 @@ globalThis.ArgusDemo = function (name) {
     checking: { ...base, link: { connected: true, agent: agent(NL, "checking"), problem: null } },
     off: { ...base, link: { connected: false, agent: null, problem: "not_running" } },
     nohost: { ...base, link: { connected: false, agent: null, problem: { host: "Specified native messaging host not found." } } },
+    refused: {
+      ...base,
+      link: {
+        connected: false,
+        agent: null,
+        problem: { refused: "C:\\Downloads\\Argus.exe \u2014 \u043d\u0435 \u0442\u043e\u0442 Argus, \u043a\u043e\u0442\u043e\u0440\u044b\u0439 \u0441\u0435\u0439\u0447\u0430\u0441 \u0440\u0430\u0431\u043e\u0442\u0430\u0435\u0442" },
+      },
+    },
     unprotected: {
       ...base,
       link: { connected: true, agent: { ...agent(NL), browser: { name: "chrome.exe", protected: false } }, problem: null },

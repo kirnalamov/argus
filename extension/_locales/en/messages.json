@@ -45,7 +45,7 @@
     "message": "Connecting to Argus…"
   },
   "hostMissing": {
-    "message": "The browser cannot start Argus for the extension. Register Argus with the browser, as the README of the extension says, and try again. Until then sites with rules stay closed."
+    "message": "The browser cannot start Argus for the extension. Start Argus: it registers itself with the browser. Until then sites with rules stay closed."
   },
   "tryAgain": {
     "message": "Try again"
@@ -286,5 +286,8 @@
   },
   "blockedUnprotected": {
     "message": "Even at the right exit this browser may go past the tunnel: $1 is not among the apps Argus protects."
+  },
+  "refused": {
+    "message": "The browser started another copy of Argus, not the running one. Argus corrects that by itself, and the extension tries again soon. If this stays, restart the browser."
   }
 }

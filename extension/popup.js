@@ -150,6 +150,12 @@ function renderNoArgus(problem) {
   } else if (problem === "untrusted") {
     text.textContent = t("untrusted");
     button.hidden = true;
+  } else if (problem.refused) {
+    text.textContent = t("refused");
+    code.textContent = problem.refused;
+    code.hidden = false;
+    button.textContent = t("tryAgain");
+    button.onclick = () => send({ type: "connect" });
   } else if (problem.failed) {
     text.textContent = t("noArgusText");
     code.textContent = problem.failed;

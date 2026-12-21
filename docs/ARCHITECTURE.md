@@ -546,7 +546,7 @@ filters match the path before the app ever runs.
 The extension in `extension/` opens a site only at the exits its rule allows. The
 rules are `[[site]]` in `config.toml`: a domain, whether its subdomains count, and
 `allowed_ips`. The exit comes from Argus, so the browser must go through the same
-tunnel or proxy; nothing checks that yet.
+tunnel or proxy; see "Which browser asks" below.
 
 **The link.** A browser starts Argus.exe as a native messaging host: Chromium passes the
 extension's origin, Firefox the manifest and the extension's id, and
@@ -555,7 +555,31 @@ without administrator rights and only passes messages, in the browser's framing,
 pipe `\\.\pipe\argus-browser` of the running Argus and back. The pipe works like the
 one of console programs (`windows_backend/pipe.rs`): it belongs to the administrators,
 the host checks that, and Argus answers only Argus.exe itself, run by the user of the
-desktop. `extension/register-host.ps1` names the host in the registry of the user.
+desktop.
+
+**Registration.** Browsers start the file that a manifest names, and find the manifest
+through a key in the registry. Argus answers only its own file, so whichever Argus
+starts its dashboard with administrator rights makes the browsers start that one
+(`windows_backend/browser_host.rs`; what to write is decided in `browser/host.rs`). It
+corrects keys and manifests that name something else and writes nothing if all is right.
+
+- The keys are in the part of the registry of the desktop's user, by SID: Argus may have
+  its rights from another account. Not in `HKEY_LOCAL_MACHINE`: Edge and Firefox look
+  at the user's keys first, so a stale one there would win.
+- The manifests are in `%ProgramData%\argus\browser`, which everyone can read and only
+  administrators can change.
+- It runs on a thread of its own. If it fails, the journal says why, and the protection
+  goes on.
+- Removing Argus takes back the keys that name a manifest of Argus, from everyone who is
+  signed in, and the manifests.
+
+A browser keeps a host running as long as the extension wants it, also after another
+Argus was installed. Such a host is refused: Argus corrects the registration, puts that
+into the journal once, and the host passes the reason on and ends, so that the browser
+starts the registered file next. The extension waits 5 seconds before that, and up to a
+minute if it is refused again. For the same reason an update or a removal of Argus first
+ends the hosts that run from the installed file, because Windows does not let go of a
+running one; they have nothing to restore.
 
 **What crosses it.** The host sends `watch` and gets a `Snapshot` on every change, and
 the same one again every 10 seconds so that a gone host is noticed: the status, the

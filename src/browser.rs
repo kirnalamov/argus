@@ -11,6 +11,8 @@
 //! for is narrow: to add a rule or narrow one, which only ever closes sites (see
 //! [`add_site`]), and to note that a site is no longer checked in one browser.
 
+pub mod host;
+
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
@@ -29,6 +31,8 @@ pub const HOST_NAME: &str = "argus.browser";
 /// The extension's id in Firefox. Chromium browsers derive theirs from the key in
 /// the extension's manifest.
 pub const FIREFOX_ID: &str = "browser@argus.local";
+/// The extension in Chromium, as the key in its manifest makes it.
+const CHROMIUM_ORIGIN: &str = "chrome-extension://jeemkeomifchlmkidbpoabilmknopjmm/";
 /// Browsers send at most 4 GiB; Argus takes far less.
 const MAX_MESSAGE: u32 = 1 << 20;
 /// How long the host waits before it asks a missing Argus again.
@@ -278,7 +282,8 @@ pub enum PipeRequest {
     },
 }
 
-/// The one line that answers a request other than [`PipeRequest::Watch`].
+/// The one line that answers a request other than [`PipeRequest::Watch`], or that
+/// refuses any request.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PipeReply {
     pub error: Option<String>,
@@ -329,6 +334,9 @@ pub enum Problem {
     NotRunning,
     /// Something else listens under the name of Argus.
     Untrusted,
+    /// Argus does not answer this host, most likely because it is another copy of Argus.
+    /// The host ends then: the browser starts whichever file is registered by now.
+    Refused(String),
     Failed(String),
 }
 
@@ -376,9 +384,12 @@ impl<T: Read + Write + Send> Duplex for T {}
 pub trait HostSystem: Send + Sync + 'static {
     fn connect(&self) -> Result<Box<dyn Duplex>, Problem>;
     fn open_argus(&self);
+    /// Ends the host, although the browser has not closed the connection.
+    fn leave(&self);
 }
 
-/// The host: forwards messages until the browser closes the connection.
+/// The host: forwards messages until the browser closes the connection, or until Argus
+/// refuses to answer it.
 pub fn run_host<W: Write + Send + 'static>(
     mut input: impl Read,
     output: W,
@@ -422,10 +433,10 @@ fn ask(system: &dyn HostSystem, request: &PipeRequest) -> Result<(), String> {
     let mut pipe = system.connect().map_err(|problem| match problem {
         Problem::NotRunning => t!("Argus is not running").to_owned(),
         Problem::Untrusted => t!("the program answering in the name of Argus is not Argus").into(),
-        Problem::Failed(text) => text,
+        Problem::Refused(text) | Problem::Failed(text) => text,
     })?;
-    pipe.write_all(line_of(request).as_bytes())
-        .map_err(|e| e.to_string())?;
+    // Refused, the pipe takes nothing any more, but the reason can still be read.
+    let _ = pipe.write_all(line_of(request).as_bytes());
     let mut line = String::new();
     BufReader::new(pipe)
         .read_line(&mut line)
@@ -450,35 +461,44 @@ fn watch<W: Write>(system: &dyn HostSystem, output: &Mutex<W>, done: &AtomicBool
     loop {
         let problem = match system.connect() {
             Ok(mut pipe) => {
-                if pipe
-                    .write_all(line_of(&PipeRequest::Watch).as_bytes())
-                    .is_ok()
-                {
-                    for line in BufReader::new(pipe).lines() {
-                        let Ok(line) = line else { break };
-                        let Ok(snapshot) = serde_json::from_str::<Snapshot>(&line) else {
-                            continue;
-                        };
-                        let state = ToExtension::State {
-                            connected: true,
-                            agent: Some(Box::new(snapshot)),
-                            problem: None,
-                        };
-                        if !tell(state) {
-                            return;
-                        }
+                // Refused, the pipe takes nothing any more, but the reason can still
+                // be read.
+                let _ = pipe.write_all(line_of(&PipeRequest::Watch).as_bytes());
+                // Argus has quit or is being updated, unless it says otherwise.
+                let mut problem = Problem::NotRunning;
+                for line in BufReader::new(pipe).lines() {
+                    let Ok(line) = line else { break };
+                    if let Ok(PipeReply { error: Some(text) }) = serde_json::from_str(&line) {
+                        problem = Problem::Refused(text);
+                        break;
+                    }
+                    let Ok(snapshot) = serde_json::from_str::<Snapshot>(&line) else {
+                        continue;
+                    };
+                    let state = ToExtension::State {
+                        connected: true,
+                        agent: Some(Box::new(snapshot)),
+                        problem: None,
+                    };
+                    if !tell(state) {
+                        return;
                     }
                 }
-                // Argus has quit or is being updated.
-                Problem::NotRunning
+                problem
             }
             Err(problem) => problem,
         };
+        let refused = matches!(problem, Problem::Refused(_));
         let state = ToExtension::State {
             connected: false,
             agent: None,
             problem: Some(problem),
         };
+        if refused {
+            tell(state);
+            system.leave();
+            return;
+        }
         if !tell(state) || done.load(Ordering::Relaxed) {
             return;
         }
@@ -784,6 +804,64 @@ mod tests {
             }))
         }
         fn open_argus(&self) {}
+        fn leave(&self) {
+            panic!("the host was not refused");
+        }
+    }
+
+    /// Argus refuses the host and closes the pipe at once: writing fails, but what it
+    /// said can be read, as with a real named pipe.
+    struct Refusing(Mutex<mpsc::Sender<()>>);
+
+    struct Closed(Cursor<Vec<u8>>);
+
+    impl Read for Closed {
+        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            self.0.read(buffer)
+        }
+    }
+
+    impl Write for Closed {
+        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+            Err(io::ErrorKind::BrokenPipe.into())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl HostSystem for Refusing {
+        fn connect(&self) -> Result<Box<dyn Duplex>, Problem> {
+            let error = Some("another copy".into());
+            Ok(Box::new(Closed(Cursor::new(
+                line_of(&PipeReply { error }).into_bytes(),
+            ))))
+        }
+        fn open_argus(&self) {}
+        fn leave(&self) {
+            let _ = self.0.lock().unwrap().send(());
+        }
+    }
+
+    #[test]
+    fn a_refused_host_says_why_and_ends() {
+        let (left, leaves) = mpsc::channel();
+        let system = Arc::new(Refusing(Mutex::new(left)));
+        assert_eq!(
+            ask(&*system, &PipeRequest::Watch),
+            Err("another copy".to_owned())
+        );
+        let output = Mutex::new(Vec::new());
+        // Returns instead of trying again, although the browser is still there.
+        watch(&*system, &output, &AtomicBool::new(false));
+        assert_eq!(leaves.try_iter().count(), 1);
+        let mut output = Cursor::new(output.into_inner().unwrap());
+        let message = read_message(&mut output).unwrap().unwrap();
+        assert_eq!(
+            String::from_utf8(message).unwrap(),
+            r#"{"type":"state","connected":false,"agent":null,"problem":{"refused":"another copy"}}"#
+        );
+        assert!(read_message(&mut output).unwrap().is_none());
     }
 
     #[test]

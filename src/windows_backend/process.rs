@@ -1213,6 +1213,34 @@ fn snapshot() -> Result<Vec<(ProcessId, ProcessId)>> {
         .collect())
 }
 
+/// Ends every other process that runs `program`. Only for the hosts of the browser
+/// extension, which have nothing to restore: a protecting Argus must be closed first.
+pub fn end_others(program: &Path) -> Result<()> {
+    let is_meant = |image: PathBuf| crate::config::same_image(&image, program);
+    for (pid, _) in snapshot()? {
+        if pid == 0
+            || pid == std::process::id()
+            || !image_of(pid).ok().flatten().is_some_and(is_meant)
+        {
+            continue;
+        }
+        let access = PROCESS_SYNCHRONIZE | PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION;
+        let Some(process) = open_process(pid, access)? else {
+            continue;
+        };
+        // The number may have passed to another process since.
+        if !process_image(&process).is_ok_and(is_meant) {
+            continue;
+        }
+        // SAFETY: the handle is open until the end of this round, with these rights.
+        unsafe {
+            TerminateProcess(process.as_raw_handle(), 0);
+            WaitForSingleObject(process.as_raw_handle(), 5_000);
+        }
+    }
+    Ok(())
+}
+
 /// The executables of the processes that started `pid`, nearest first, at most `depth`
 /// of them. A parent that was created after its child holds a reused number, which
 /// ends the chain, and so does one that cannot be read.
@@ -1511,6 +1539,30 @@ fn nt_error(context: &str, status: i32) -> BackendError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_program_that_a_browser_keeps_running_can_be_replaced() {
+        use std::os::windows::process::CommandExt;
+        let folder = tempfile::tempdir().unwrap();
+        let system = std::env::var_os("SystemRoot").unwrap();
+        let ping = Path::new(&system).join(r"System32\ping.exe");
+        let program = folder.path().join("host.exe");
+        std::fs::copy(ping, &program).unwrap();
+        let mut host = std::process::Command::new(&program)
+            .args(["-n", "60", "127.0.0.1"])
+            .creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW)
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let fresh = folder.path().join("host.new");
+        std::fs::write(&fresh, "new").unwrap();
+        std::fs::rename(&fresh, &program).expect_err("Windows keeps a running file");
+        // As Windows writes it: the temporary folder may have a short name.
+        let image = image_of(host.id()).unwrap().unwrap();
+        end_others(&image).unwrap();
+        assert!(host.try_wait().unwrap().is_some());
+        std::fs::rename(&fresh, &program).unwrap();
+    }
 
     #[test]
     fn the_command_line_of_a_process_can_be_read() {

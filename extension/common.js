@@ -68,6 +68,15 @@
     return browser && browser.protected === false ? browser.name : null;
   }
 
+  /**
+   * How long to wait before the browser starts the host again. Argus corrects what the
+   * browser starts when it refuses a host, so the first new try comes soon; if that does
+   * not help, the tries get rare.
+   */
+  function retryDelay(refusals) {
+    return Math.min(5000 * 2 ** Math.max(0, refusals - 1), 60000);
+  }
+
   function isClosed(verdict) {
     return verdict === "wrong" || verdict === "checking" || verdict === "no_argus";
   }
@@ -267,6 +276,7 @@
     knownSites,
     verdict,
     unprotectedBrowser,
+    retryDelay,
     isClosed,
     blockRules,
     baseDomain,

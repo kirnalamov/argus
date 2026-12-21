@@ -34,7 +34,7 @@ use windows_sys::core::w;
 use super::autostart::{
     self, HIDDEN, com, file_of, install, installed_program, io_failed, known_folder, own_program,
 };
-use super::process::{image_of, is_elevated, open_process};
+use super::process::{end_others, image_of, is_elevated, open_process};
 use super::{check_protected, os_error, termination, wide};
 use crate::backend::{BackendError, Result};
 use crate::config::same_image;
@@ -171,6 +171,7 @@ fn start(program: &Path, file: Option<&Path>, hidden: bool) -> Result<()> {
 pub fn remove(with_settings: bool) -> Result<()> {
     need_administrator()?;
     close_running()?;
+    super::browser_host::unregister()?;
     // Argus may have been cut off earlier, with the time zone of the exit still set.
     crate::platform_backend()?.restore_environment()?;
     autostart::delete_task()?;
@@ -183,6 +184,8 @@ pub fn remove(with_settings: bool) -> Result<()> {
         remove_settings()?;
     }
     let program = installed_program()?;
+    // Browsers keep it running for the extension, and with that the file.
+    end_others(&program)?;
     if !same_image(&program, &own_program()?) {
         delete_file(&program)?;
         // Only if nothing else is in there.
@@ -317,7 +320,8 @@ fn close(is_meant: impl Fn(u32, &Path) -> bool) -> Result<bool> {
     Ok(found)
 }
 
-fn is_argus(image: &Path) -> bool {
+/// Whether a program is a copy of Argus by its name.
+pub(super) fn is_argus(image: &Path) -> bool {
     let name = image.file_name().unwrap_or_default().to_string_lossy();
     let name = name.to_lowercase();
     name.starts_with("argus") && name.ends_with(".exe")

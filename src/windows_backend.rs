@@ -1,6 +1,7 @@
 //! Windows enforcement backend.
 
 mod autostart;
+mod browser_host;
 mod browser_pipe;
 mod clock;
 pub mod console;

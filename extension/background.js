@@ -16,12 +16,13 @@ if (typeof importScripts === "function" && !globalThis.Argus) {
 const { api } = globalThis.Argus;
 const A = globalThis.Argus;
 const BLOCKED_PAGE = api.runtime.getURL("blocked.html");
-const RETRY_MS = 5000;
 const REPLY_MS = 15000;
 
 let port = null;
 let retry = null;
 let nextId = 1;
+/** How often in a row Argus refused the host that the browser started. */
+let refusals = 0;
 const waiting = new Map();
 let lastLink = null;
 
@@ -38,14 +39,23 @@ function connect() {
     return;
   }
   port = opened;
-  opened.onMessage.addListener(heard);
+  let refused = false;
+  opened.onMessage.addListener((message) => {
+    if (message.type === "state") {
+      refused = Boolean(message.problem && message.problem.refused);
+      if (refused) refusals++;
+      else if (message.connected) refusals = 0;
+    }
+    heard(message);
+  });
   opened.onDisconnect.addListener((gone) => {
     // Chromium says why in lastError, Firefox in the port.
     const error = (api.runtime.lastError && api.runtime.lastError.message) || (gone.error && gone.error.message);
     if (port === opened) port = null;
     for (const done of waiting.values()) done(A.message("errorNoHost"));
     waiting.clear();
-    setLink({ connected: false, agent: null, problem: { host: error || "" } });
+    // A refused host ends by itself, and what it said is the reason that counts.
+    if (!refused) setLink({ connected: false, agent: null, problem: { host: error || "" } });
     later();
   });
 }
@@ -55,7 +65,7 @@ function later() {
     retry = setTimeout(() => {
       retry = null;
       connect();
-    }, RETRY_MS);
+    }, A.retryDelay(refusals));
   }
 }
 

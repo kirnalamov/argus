@@ -98,6 +98,10 @@ test("every language has a folder, and its texts are filled in like the browser 
   assert.strictEqual(A.message("rulesCount"), "rulesCount");
 });
 
+test("a refused host is tried again soon, then rarely", () => {
+  assert.deepStrictEqual([0, 1, 2, 3, 4, 5, 50].map(A.retryDelay), [5000, 5000, 10000, 20000, 40000, 60000, 60000]);
+});
+
 test("a browser that Argus does not protect is named", () => {
   const seen = (browser) => store({ ...agent(NL), browser });
   assert.strictEqual(A.unprotectedBrowser(seen({ name: "chrome.exe", protected: false })), "chrome.exe");
