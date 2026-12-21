@@ -3,6 +3,7 @@
 "use strict";
 
 globalThis.ArgusDemo = function (name) {
+  const language = new URLSearchParams(location.search).get("lang") || "ru";
   const NL = { ip: "203.0.113.7", country: "NL" };
   const DE = { ip: "198.51.100.24", country: "DE" };
   const sites = [
@@ -20,9 +21,9 @@ globalThis.ArgusDemo = function (name) {
     exit_known: status === "protected",
     sites,
     exits: [NL, DE],
-    language: new URLSearchParams(location.search).get("lang") || "ru",
+    language,
   });
-  const base = { enabled: true, offHere: { "notion.so": true }, known: { sites, exits: [NL, DE] } };
+  const base = { enabled: true, language, offHere: { "notion.so": true }, known: { sites, exits: [NL, DE] } };
   const states = {
     open: { ...base, link: { connected: true, agent: agent(NL), problem: null } },
     wrong: { ...base, link: { connected: true, agent: agent(NL), problem: null } },
