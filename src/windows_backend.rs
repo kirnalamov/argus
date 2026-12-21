@@ -189,6 +189,17 @@ impl SecurityBackend for WindowsBackend {
         self.processes.spawn_suspended(spec)
     }
 
+    fn open_terminal(&self, command: &str) -> Result<()> {
+        let program = console::commands_folder()?.join(format!("{command}.exe"));
+        if !program.is_file() {
+            return Err(BackendError::InvalidArgument(tf!(
+                "the command “{command}” is not set up yet",
+                command
+            )));
+        }
+        process::open_terminal(&program)
+    }
+
     fn activate_package(&self, launch: &PackageLaunch) -> Result<ProcessId> {
         self.processes.activate_package(launch)
     }

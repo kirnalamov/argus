@@ -3,6 +3,7 @@
 
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use crate::config::{Config, HomeRegion, OnAgentExit, ProtectedApp, SecureRoute};
 use crate::geo_sync::proxy::{ProxyEndpoint, ProxyError};
@@ -144,7 +145,41 @@ pub struct ConsoleLaunch {
     pub working_dir: PathBuf,
     /// The arguments as they were typed, after those of the app.
     pub raw_args: String,
+    /// Has the command create the program. Without it the agent creates it.
+    pub creator: Option<ConsoleCreator>,
 }
+
+/// What the command is asked to create, suspended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConsoleOrder {
+    pub program: PathBuf,
+    pub command_line: String,
+    pub working_dir: PathBuf,
+}
+
+/// Has the command create the program, which then gets its console: a new process
+/// gets the console of the process that creates it, whatever parent it is given,
+/// and the agent has none. Returns the process and thread ids of the program, which
+/// waits suspended until the agent has checked it and lets it go.
+#[derive(Clone)]
+#[allow(clippy::type_complexity)]
+pub struct ConsoleCreator(
+    pub Arc<dyn Fn(&ConsoleOrder) -> std::result::Result<(u32, u32), String> + Send + Sync>,
+);
+
+impl std::fmt::Debug for ConsoleCreator {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ConsoleCreator")
+    }
+}
+
+impl PartialEq for ConsoleCreator {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for ConsoleCreator {}
 
 /// Starting a Microsoft Store app. It cannot be created suspended: the system starts
 /// it itself, so it runs from the moment it is activated.
@@ -310,6 +345,14 @@ pub trait SecurityBackend: Send + Sync {
     // Tier 2: launch control.
 
     fn spawn_suspended(&self, spec: &LaunchSpec) -> Result<Box<dyn SuspendedProcess>>;
+
+    /// Opens a terminal window for the user that runs `command`, one of the commands
+    /// of console programs. The command asks the agent for the program, as if it was
+    /// typed, and the window stays open once the program ends, with what it wrote.
+    fn open_terminal(&self, command: &str) -> Result<()> {
+        let _ = command;
+        Err(BackendError::Unsupported(t!("opening a terminal")))
+    }
 
     /// Starts a Store app and returns the process that hosts it. The filters must be in
     /// force already, since nothing holds the app back. Kills it and fails if it

@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use super::{Outbound, Profile, Rule, Scope};
+use super::{Outbound, Rule, Scope};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Kind {
@@ -152,61 +152,6 @@ pub fn profile_title(bit: i32) -> &'static str {
     }
 }
 
-/// What Windows does when no rule fits, for the networks that are active now.
-pub fn defaults_text(profiles: &[Profile]) -> String {
-    let active: Vec<&Profile> = profiles.iter().filter(|profile| profile.active).collect();
-    if active.is_empty() {
-        return t!(
-            "No network has been identified right now, so it is unknown which settings apply."
-        )
-        .into();
-    }
-    let sentence = |profile: &Profile| {
-        let name = profile_title(profile.bit);
-        if !profile.enabled {
-            return tf!(
-                "On the network “{name}” the firewall is off: everything is allowed, and rules have no effect.",
-                name
-            );
-        }
-        let word = |allowed| {
-            if allowed {
-                t!("allowed")
-            } else {
-                t!("blocked")
-            }
-        };
-        tf!(
-            "On the network “{name}”, if there is no rule: outgoing connections are {}, incoming ones are {}.",
-            word(profile.outbound_allowed),
-            word(profile.inbound_allowed),
-            name
-        )
-    };
-    active
-        .into_iter()
-        .map(sentence)
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
-/// The text of "How it works", in paragraphs.
-pub fn how_it_works(profiles: &[Profile]) -> Vec<String> {
-    vec![
-        t!("An outgoing connection is opened by the program itself: it loads a website, looks for an update, joins a game. An incoming one is opened by somebody else: another computer on your network or on the internet.")
-            .into(),
-        t!("A rule allows or blocks such connections. Blocking always beats allowing: if one rule lets a program through and another one does not, the program stays offline.")
-            .into(),
-        defaults_text(profiles),
-        t!("Tunnel clients often add a rule that lets any program out, but only through the tunnel. Such a program is marked “Goes online only through the tunnel”.")
-            .into(),
-        t!("Networks are private (home), public or domain. Windows decides which one it is at the moment. A rule may apply to some of them only.")
-            .into(),
-        t!("Windows Firewall and Argus are two separate locks. Argus lets a protected program reach the internet only through the tunnel, and the firewall follows its own rules. A program gets online only if both let it through. An allow rule here does not lift the protection of Argus, and that protection does not replace a rule here.")
-            .into(),
-    ]
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -287,46 +232,5 @@ mod tests {
         assert_eq!(verdict_text(Outbound::Blocked), "Blocked");
         assert_eq!(verdict_text(Outbound::NoRule), "No rule: network closed");
         assert_eq!(verdict_text(Outbound::Limited), "Only some of the ports");
-    }
-
-    fn profile(bit: i32, active: bool, enabled: bool, inbound: bool, outbound: bool) -> Profile {
-        Profile {
-            bit,
-            active,
-            enabled,
-            inbound_allowed: inbound,
-            outbound_allowed: outbound,
-        }
-    }
-
-    #[test]
-    fn the_defaults_come_from_the_active_networks() {
-        let profiles = [
-            profile(1, false, true, false, true),
-            profile(2, true, true, false, true),
-            profile(4, true, true, false, false),
-        ];
-        let text = defaults_text(&profiles);
-        assert_eq!(
-            text,
-            "On the network “private (home)”, if there is no rule: outgoing connections are allowed, incoming ones are blocked. On the network “public”, if there is no rule: outgoing connections are blocked, incoming ones are blocked."
-        );
-        let off = [profile(2, true, false, false, true)];
-        assert!(defaults_text(&off).contains("the firewall is off"));
-        assert!(defaults_text(&[profile(2, false, true, true, true)]).contains("No network"));
-    }
-
-    #[test]
-    fn the_explanation_covers_the_four_points() {
-        let text = how_it_works(&[profile(2, true, true, false, true)]).join("\n");
-        for needle in [
-            "An outgoing connection",
-            "Blocking always beats allowing",
-            "if there is no rule",
-            "two separate locks",
-        ] {
-            assert!(text.contains(needle), "{needle}");
-        }
-        assert!(!text.contains('\u{2014}'));
     }
 }

@@ -1,6 +1,7 @@
 //! The protected apps and the settings of each one.
 
 use std::net::IpAddr;
+use std::path::{Path, PathBuf};
 
 use eframe::egui::{
     self, FontId, Label, Layout, Rect, RichText, ScrollArea, Sense, TextEdit, Ui, pos2, vec2,
@@ -10,9 +11,11 @@ use super::{
     Action, Dashboard, Tab, countries, describe, describe_rule, entry, file_name, path_label,
     pick_program, scroll,
 };
-use crate::config::{Config, ExitRule, OnAgentExit, OnWrongExit, ProtectedApp, SavedIp};
+use crate::config::{
+    Config, ExitRule, OnAgentExit, OnWrongExit, ProtectedApp, SavedIp, same_image,
+};
 use crate::geo_sync::{ExitLocation, country_name};
-use crate::gui::firewall::{Outbound, Preset};
+use crate::gui::firewall::{Outbound, Preset, verdict};
 use crate::gui::theme::{self, AMBER, GREEN, MUTED, RED, TEXT};
 use crate::supervisor::{AgentState, AppRun, AppState};
 
@@ -35,6 +38,8 @@ enum SecondLock {
     /// The firewall is off for the current network, so no rule works.
     FirewallOff,
     Set,
+    /// The rules of the tunnel client let it out only through the tunnel already.
+    ByTunnelClient,
     /// Worth adding.
     Advised,
 }
@@ -88,8 +93,30 @@ impl Dashboard {
                     .auto_shrink(false)
                     .show(ui, |ui| {
                         ui.spacing_mut().item_spacing.y = 3.0;
-                        for (number, app) in config.apps.iter().enumerate() {
-                            self.list_entry(ui, app, state, number == index);
+                        let groups = [
+                            (t!("Apps with a window"), false),
+                            (t!("Console programs"), true),
+                        ];
+                        let both = config.apps.iter().any(|app| app.console.is_some())
+                            && config.apps.iter().any(|app| app.console.is_none());
+                        for (title, console) in groups {
+                            let apps: Vec<_> = config
+                                .apps
+                                .iter()
+                                .enumerate()
+                                .filter(|(_, app)| app.console.is_some() == console)
+                                .collect();
+                            if apps.is_empty() {
+                                continue;
+                            }
+                            if both {
+                                ui.add_space(if console { 12.0 } else { 2.0 });
+                                ui.label(theme::muted(title).size(12.5));
+                                ui.add_space(2.0);
+                            }
+                            for (number, app) in apps {
+                                self.list_entry(ui, app, state, number == index);
+                            }
                         }
                     });
             });
@@ -122,7 +149,7 @@ impl Dashboard {
         let rect = response.rect.shrink2(vec2(12.0, 8.0));
         let icon = Rect::from_min_size(pos2(rect.left(), rect.center().y - 18.0), vec2(36.0, 36.0));
         let source = self.icon_of(app);
-        self.pictures.paint_icon(ui, icon, &source, &app.name);
+        self.pictures.paint_app_icon(ui, icon, &source, app);
         let left = icon.right() + 13.0;
         let middle = rect.center().y;
         let line = |top: f32| {
@@ -151,7 +178,7 @@ impl Dashboard {
         ui.horizontal(|ui| {
             let (rect, _) = ui.allocate_exact_size(vec2(52.0, 52.0), Sense::hover());
             self.pictures
-                .paint_icon(ui, rect, &source, &editor.app.name);
+                .paint_app_icon(ui, rect, &source, &editor.app);
             ui.add_space(4.0);
             theme::row(
                 ui,
@@ -289,6 +316,7 @@ impl Dashboard {
             theme::card(ui, |ui| editor.network_card(ui));
             theme::card(ui, |ui| self.firewall_card(ui, state, &editor.app));
             theme::card(ui, |ui| self.programs_card(ui, live, &mut editor.app));
+            theme::card(ui, |ui| self.launch_card(ui, &mut editor.app));
             ui.add_space(4.0);
             let remove = RichText::new(t!("Remove from the list")).color(RED);
             let remove = ui.add(theme::quiet(remove)).on_hover_text(t!(
@@ -566,6 +594,11 @@ impl Dashboard {
                     "This is the second lock: Windows keeps it by itself, even while Argus is closed."
                 )));
             }
+            SecondLock::ByTunnelClient => {
+                ui.label(theme::muted(t!(
+                    "Your tunnel client lets programs out only through the tunnel, so Windows keeps the app in it even while Argus is closed."
+                )));
+            }
             SecondLock::NotNeeded => {
                 ui.label(theme::muted(t!(
                     "Without Argus, the copy that runs this program has no network at all, so it needs no second lock."
@@ -584,12 +617,12 @@ impl Dashboard {
                     .color(AMBER),
                 );
             }
+            // Just after the app was added, the notice above says it already.
+            SecondLock::Advised if self.app_added.as_deref() == Some(app.name.as_str()) => {
+                ui.label(RichText::new(t!("No second lock yet: see above.")).color(AMBER));
+            }
             SecondLock::Advised => {
-                ui.label(theme::muted(t!(
-                    "Argus protects the app while it runs. A rule “Only through the tunnel” is a second lock that Windows keeps by itself: the app cannot go past the tunnel even while Argus is closed, is being updated, or has not started yet after the computer is switched on."
-                )));
-                ui.add_space(2.0);
-                if ui.add(theme::primary(t!("Add the second lock"))).clicked() {
+                if second_lock_advice(ui) {
                     self.add_second_lock(app);
                 }
             }
@@ -607,6 +640,8 @@ impl Dashboard {
             SecondLock::FirewallOff
         } else if firewall.preset_of(&app.path) == Some(Preset::TunnelOnly) {
             SecondLock::Set
+        } else if verdict(firewall, &app.path, super::tunnel_address(state)).is_locked() {
+            SecondLock::ByTunnelClient
         } else if super::tunnel_looks_physical(state) {
             SecondLock::Impossible
         } else {
@@ -632,18 +667,11 @@ impl Dashboard {
             ui.label(t!(
                 "While Argus runs, the app reaches the internet only through the tunnel. Start it as usual: from the Start menu or a shortcut."
             ));
-            if lock == SecondLock::Advised {
-                ui.label(t!(
-                    "One more step is worth taking: a second lock in Windows Firewall keeps the app off the direct way even while Argus is closed. Why, is told in the card “Windows Firewall” below."
-                ));
-            }
-            ui.horizontal(|ui| {
-                if lock == SecondLock::Advised {
-                    add_lock = ui.add(theme::primary(t!("Add the second lock"))).clicked();
-                }
-                understood = ui.add(theme::quiet(t!("Understood"))).clicked();
-            });
+            understood = ui.add(theme::quiet(t!("Understood"))).clicked();
         });
+        if lock == SecondLock::Advised {
+            add_lock = second_lock_advice(ui);
+        }
         if add_lock {
             self.add_second_lock(app);
         }
@@ -652,65 +680,164 @@ impl Dashboard {
         }
     }
 
-    /// Start arguments and the other executables that belong to the app.
+    /// The other executables that belong to the app: saved ones and those it started.
     fn programs_card(&mut self, ui: &mut Ui, live: Option<&AppState>, app: &mut ProtectedApp) {
-        ui.label(theme::heading(t!("Related programs"), 16.0));
-        ui.label(theme::muted(t!(
-            "Other programs of this app, for example its updater. The same rules apply to them."
-        )));
+        let found: Vec<PathBuf> = live
+            .map_or(&[][..], |live| &live.found)
+            .iter()
+            .filter(|image| !app.helpers.iter().any(|h| same_image(h, image)))
+            .cloned()
+            .collect();
+        let count = app.helpers.len() + found.len();
+        theme::row(
+            ui,
+            |ui| {
+                let title = if count == 0 {
+                    t!("Related programs").to_owned()
+                } else {
+                    format!("{} · {count}", t!("Related programs"))
+                };
+                ui.label(theme::heading(&title, 16.0));
+                ui.label(theme::muted(t!(
+                    "Programs that the app starts by itself: its updater, helpers, services. Argus protects them the same way."
+                )));
+            },
+            |ui| {
+                if ui.add(theme::quiet(t!("Add a program…"))).clicked()
+                    && let Some(path) = pick_program(t!("Choose a related program"))
+                {
+                    app.add_helper(path);
+                }
+            },
+        );
+        if count == 0 {
+            ui.label(theme::muted(t!(
+                "None yet. When the app starts another program, it appears here by itself."
+            )));
+            return;
+        }
+        ui.add_space(2.0);
+        ui.spacing_mut().item_spacing.y = 6.0;
         let mut removed = None;
         for (number, helper) in app.helpers.iter().enumerate() {
-            theme::row(
-                ui,
-                |ui| {
-                    path_label(ui, helper, 12.5, TEXT);
-                    ui.label(theme::muted(if helper.is_file() {
-                        t!("Saved, always protected")
-                    } else {
-                        t!("Saved, but the file is not on the disk")
-                    }));
-                },
-                |ui| {
-                    if theme::link(ui, t!("Delete")).clicked() {
-                        removed = Some(number);
-                    }
-                },
-            );
+            let (status, color) = if helper.is_file() {
+                (t!("Always protected"), GREEN)
+            } else {
+                (t!("The file is not on the disk"), AMBER)
+            };
+            let hint =
+                t!("Remove from the list. While the app runs, Argus still covers what it starts.");
+            if self.related_row(ui, helper, status, color, "×", hint) {
+                removed = Some(number);
+            }
         }
         if let Some(number) = removed {
             app.helpers.remove(number);
         }
-        let found = live.map_or(&[][..], |live| &live.found);
         for image in found {
-            theme::row(
+            let hint =
+                t!("Argus will protect it after a restart, too, even before the app starts it.");
+            if self.related_row(
                 ui,
-                |ui| {
-                    path_label(ui, image, 12.5, TEXT);
-                    ui.label(theme::muted(t!(
-                        "Started by the app, protected until Argus is closed"
-                    )));
-                },
-                |ui| {
-                    if theme::link(ui, t!("Remember")).clicked() {
-                        app.add_helper(image.clone());
-                    }
-                },
-            );
+                &image,
+                t!("Protected until Argus is closed"),
+                AMBER,
+                t!("Remember"),
+                hint,
+            ) {
+                app.add_helper(image.clone());
+            }
         }
-        if ui.add(theme::quiet(t!("Add a program…"))).clicked()
-            && let Some(path) = pick_program(t!("Choose a related program"))
-        {
-            app.add_helper(path);
-        }
+    }
 
-        ui.add_space(6.0);
-        ui.label(t!("Launch parameters, one per line"));
+    /// One related program: its icon, name, folder and state, and one button.
+    /// Whether the button was clicked.
+    fn related_row(
+        &mut self,
+        ui: &mut Ui,
+        path: &Path,
+        status: &str,
+        color: egui::Color32,
+        button: &str,
+        hint: &str,
+    ) -> bool {
+        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 52.0), Sense::hover());
+        ui.painter().rect(
+            rect,
+            12,
+            theme::BACKGROUND.gamma_multiply(0.5),
+            egui::Stroke::new(1.0, theme::LINE),
+            egui::StrokeKind::Inside,
+        );
+        let icon = Rect::from_center_size(rect.left_center() + vec2(24.0, 0.0), vec2(30.0, 30.0));
+        let source = path.display().to_string();
+        let name = file_name(path);
+        self.loader.load_icon(&source);
+        self.pictures.paint_icon(ui, icon, &source, &name);
+
+        // As wide as its word, in any language.
+        let font = egui::TextStyle::Button.resolve(ui.style());
+        let width = ui
+            .painter()
+            .layout_no_wrap(button.to_owned(), font, TEXT)
+            .size()
+            .x;
+        let padding = ui.spacing().button_padding.x;
+        let size = vec2((width + 2.0 * padding + 8.0).max(30.0), 30.0);
+        let place = Rect::from_min_size(
+            pos2(rect.right() - 10.0 - size.x, rect.center().y - size.y / 2.0),
+            size,
+        );
+        let clicked = ui
+            .put(
+                place,
+                egui::Button::new(button)
+                    .corner_radius(15)
+                    .wrap_mode(egui::TextWrapMode::Extend),
+            )
+            .on_hover_text(hint)
+            .clicked();
+        let right = super::firewall::pill(
+            ui,
+            pos2(place.left() - 10.0, rect.center().y),
+            status,
+            color,
+        );
+        let left = icon.right() + 12.0;
+        let line = |top: f32, height: f32| {
+            Rect::from_min_max(
+                pos2(left, rect.center().y + top),
+                pos2(right - 10.0, rect.center().y + top + height),
+            )
+        };
+        theme::cell(ui, line(-19.0, 20.0), &name, theme::semibold(14.0), TEXT);
+        let folder = path
+            .parent()
+            .map(|p| p.display().to_string())
+            .unwrap_or_default();
+        theme::cell(ui, line(1.0, 18.0), &folder, FontId::monospace(11.5), MUTED);
+        ui.interact(
+            line(-19.0, 38.0),
+            ui.scope_id().with(("program", path)),
+            Sense::hover(),
+        )
+        .on_hover_text(path.display().to_string());
+        clicked
+    }
+
+    /// What is added to the command that starts the app.
+    fn launch_card(&mut self, ui: &mut Ui, app: &mut ProtectedApp) {
+        ui.label(theme::heading(t!("Launch parameters"), 16.0));
+        ui.label(theme::muted(t!(
+            "Added to the command when Argus starts the app, one per line. Most apps need none."
+        )));
         let saved = app.args.join("\n");
         let text = self.arguments.entry(app.name.clone());
         let text = text.or_insert_with(|| saved.clone());
         let rows = text.lines().count().clamp(1, 5);
         let edit = TextEdit::multiline(text)
             .font(egui::TextStyle::Monospace)
+            .hint_text(RichText::new("--profile work").color(MUTED))
             .desired_rows(rows)
             .desired_width(f32::INFINITY);
         let edit = ui.add(edit);
@@ -779,4 +906,32 @@ fn saved(exit: &ExitLocation) -> SavedIp {
         name: String::new(),
         country: Some(exit.country.clone()),
     }
+}
+
+/// An orange notice that the app is protected only while Argus runs, with the way
+/// to the second lock. The reason is in the hint, so that the notice stays short.
+/// Returns whether the button was clicked.
+fn second_lock_advice(ui: &mut Ui) -> bool {
+    let mut clicked = false;
+    theme::notice(ui, AMBER, |ui| {
+        ui.label(
+            RichText::new(t!("Protected only while Argus runs"))
+                .strong()
+                .color(AMBER),
+        );
+        ui.label(t!(
+            "Without Argus, for example before it starts or while it updates, the app would go online directly."
+        ));
+        ui.add_space(2.0);
+        ui.horizontal(|ui| {
+            clicked = ui.add(theme::primary(t!("Add the second lock"))).clicked();
+            ui.add_space(6.0);
+            ui.label(RichText::new(t!("Why?")).color(MUTED).underline())
+                .on_hover_cursor(egui::CursorIcon::Help)
+                .on_hover_text(t!(
+                    "A rule “Only through the tunnel” in Windows Firewall is a second lock that Windows keeps by itself: the app cannot go past the tunnel even while Argus is closed, is being updated, or has not started yet after the computer is switched on."
+                ));
+        });
+    });
+    clicked
 }

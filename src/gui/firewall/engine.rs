@@ -137,6 +137,12 @@ pub fn access(rule: &Rule) -> Access {
 
 /// Who most likely made a rule, in one sentence. Windows does not record it, so this
 /// is told from the group, the name and the kind of the rule.
+/// A rule of Windows itself or of one of its components, which the user hardly ever
+/// needs to see. Rules of tunnel clients, of Argus and of administrators are not.
+pub fn is_windows_own(rule: &Rule) -> bool {
+    rule.grouping.starts_with('@') && !is_vpn_rule(rule) && !rule.policy
+}
+
 pub fn origin(rule: &Rule) -> &'static str {
     if is_vpn_rule(rule) {
         t!("Made by your tunnel client: it is part of its protection against leaks.")

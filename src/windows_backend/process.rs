@@ -33,13 +33,13 @@ use windows_sys::Win32::System::JobObjects::{
 use windows_sys::Win32::System::Threading::{
     CREATE_NEW_CONSOLE, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessW,
     DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess,
-    GetProcessTimes, InitializeProcThreadAttributeList, IsProcessCritical, OpenProcess,
-    OpenProcessToken, PROC_THREAD_ATTRIBUTE_JOB_LIST, PROC_THREAD_ATTRIBUTE_PARENT_PROCESS,
-    PROCESS_CREATE_PROCESS, PROCESS_DUP_HANDLE, PROCESS_INFORMATION, PROCESS_NAME_WIN32,
-    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_QUOTA, PROCESS_SUSPEND_RESUME,
-    PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, QueryFullProcessImageNameW, ResumeThread,
-    STARTF_USESTDHANDLES, STARTUPINFOEXW, TerminateProcess, UpdateProcThreadAttribute,
-    WaitForSingleObject,
+    GetProcessIdOfThread, GetProcessTimes, InitializeProcThreadAttributeList, IsProcessCritical,
+    OpenProcess, OpenProcessToken, OpenThread, PROC_THREAD_ATTRIBUTE_JOB_LIST,
+    PROC_THREAD_ATTRIBUTE_PARENT_PROCESS, PROCESS_CREATE_PROCESS, PROCESS_DUP_HANDLE,
+    PROCESS_INFORMATION, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_QUOTA,
+    PROCESS_SUSPEND_RESUME, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, QueryFullProcessImageNameW,
+    ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOEXW, THREAD_QUERY_LIMITED_INFORMATION,
+    THREAD_SUSPEND_RESUME, TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{GetShellWindow, GetWindowThreadProcessId};
 use windows_sys::core::PCWSTR;
@@ -47,8 +47,8 @@ use windows_sys::core::PCWSTR;
 use super::events::{HOLD_KEY, JOB_KEY};
 use super::{canonical_image, last_error, lock, os_error, wide};
 use crate::backend::{
-    BackendError, ConsoleLaunch, FreezeReport, LaunchSpec, PackageLaunch, ProcessId, Result,
-    RunningProcess, SuspendedProcess,
+    BackendError, ConsoleCreator, ConsoleLaunch, ConsoleOrder, FreezeReport, LaunchSpec,
+    PackageLaunch, ProcessId, Result, RunningProcess, SuspendedProcess,
 };
 use crate::config::fold_case;
 
@@ -767,6 +767,125 @@ fn job_members(job: &OwnedHandle) -> Result<Vec<ProcessId>> {
     }
 }
 
+/// Opens `cmd.exe` in a window of its own, as the user of the desktop, and runs
+/// `command` in it. Nothing of Argus holds the window: it is the user's to close.
+pub fn open_terminal(command: &Path) -> Result<()> {
+    let system = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
+    let cmd = Path::new(&system).join("System32").join("cmd.exe");
+    let application = wide(&cmd);
+    // The outer quotes are for cmd, which takes off the first and the last.
+    let line = format!("\"{}\" /k \"\"{}\"\"", cmd.display(), command.display());
+    let mut command_line: Vec<u16> = line.encode_utf16().chain([0]).collect();
+    let shell = if is_elevated()? {
+        Some(shell_process()?)
+    } else {
+        None
+    };
+    let environment = shell.as_ref().map(Environment::of_process).transpose()?;
+    let home = std::env::var_os("USERPROFILE").map(PathBuf::from);
+    let working_dir = home.filter(|home| home.is_dir()).map(|home| wide(&home));
+
+    let parent = shell.as_ref().map(|s| [s.as_raw_handle()]);
+    let mut attributes = AttributeList::new(1)?;
+    if let Some(parent) = &parent {
+        attributes.set(PROC_THREAD_ATTRIBUTE_PARENT_PROCESS, parent)?;
+    }
+    let mut startup = STARTUPINFOEXW::default();
+    startup.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
+    startup.lpAttributeList = attributes.as_ptr();
+    let flags = CREATE_NEW_CONSOLE | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT;
+    let mut info = PROCESS_INFORMATION::default();
+    // SAFETY: all strings are NUL-terminated, the command line is writable, and
+    // every buffer, including those the attributes refer to, outlives the call.
+    let ok = unsafe {
+        CreateProcessW(
+            application.as_ptr(),
+            command_line.as_mut_ptr(),
+            null(),
+            null(),
+            0,
+            flags,
+            environment.as_ref().map_or(null(), Environment::as_ptr),
+            working_dir.as_ref().map_or(null(), |d| d.as_ptr()),
+            &raw const startup.StartupInfo,
+            &raw mut info,
+        )
+    };
+    if ok == 0 {
+        return Err(last_error(t!("opening a terminal")));
+    }
+    // SAFETY: on success both handles are valid and ours to close.
+    unsafe {
+        drop(OwnedHandle::from_raw_handle(info.hProcess));
+        drop(OwnedHandle::from_raw_handle(info.hThread));
+    }
+    Ok(())
+}
+
+/// Has the command create the program suspended, see [`ConsoleCreator`], and takes
+/// it over: it must be a child of the command and run `program`.
+fn created_by_command(
+    program: &Path,
+    command_line: &[u16],
+    console: &ConsoleLaunch,
+    creator: &ConsoleCreator,
+    job: &OwnedHandle,
+) -> Result<Suspended> {
+    let parent = console_parent(console)?;
+    let line = command_line.strip_suffix(&[0]).unwrap_or(command_line);
+    let order = ConsoleOrder {
+        program: program.to_owned(),
+        command_line: String::from_utf16_lossy(line),
+        working_dir: console.working_dir.clone(),
+    };
+    let (pid, tid) = (creator.0)(&order).map_err(BackendError::InvalidArgument)?;
+    let access = PROCESS_SET_QUOTA
+        | PROCESS_TERMINATE
+        | PROCESS_QUERY_LIMITED_INFORMATION
+        | PROCESS_SYNCHRONIZE;
+    let process = open_process(pid, access)?.ok_or(BackendError::NoSuchProcess(pid))?;
+    // From here on, `Doomed` kills the process unless it is accepted.
+    let doomed = Doomed(&process);
+    let is_child = snapshot()?
+        .iter()
+        .any(|&(child, parent)| child == pid && parent == console.parent);
+    if !is_child {
+        return Err(BackendError::InvalidArgument(tf!(
+            "process {pid} was not started by the command",
+            pid
+        )));
+    }
+    // SAFETY: no preconditions; a null handle means failure.
+    let raw = unsafe {
+        OpenThread(
+            THREAD_SUSPEND_RESUME | THREAD_QUERY_LIMITED_INFORMATION,
+            0,
+            tid,
+        )
+    };
+    let main_thread = owned(raw).ok_or_else(|| last_error(t!("taking over the program")))?;
+    // SAFETY: a valid thread handle with query access.
+    if unsafe { GetProcessIdOfThread(main_thread.as_raw_handle()) } != pid {
+        return Err(BackendError::InvalidArgument(tf!(
+            "process {pid} was not started by the command",
+            pid
+        )));
+    }
+    // SAFETY: valid handles; the process is suspended, so nothing of it ran yet.
+    if unsafe { AssignProcessToJobObject(job.as_raw_handle(), process.as_raw_handle()) } == 0 {
+        return Err(last_error(t!("taking over the program")));
+    }
+    let parent_handle = Some(duplicate_for_waiting(&process, &parent)?);
+    doomed.accept();
+    Ok(Suspended {
+        pid,
+        process,
+        main_thread,
+        resumed: false,
+        parent_handle,
+    })
+}
+
 fn create_process(program: &Path, spec: &LaunchSpec, job: &OwnedHandle) -> Result<Suspended> {
     let application = wide(program);
     let mut command_line = command_line(program, &spec.args)?;
@@ -785,6 +904,11 @@ fn create_process(program: &Path, spec: &LaunchSpec, job: &OwnedHandle) -> Resul
             command_line.extend(raw.encode_utf16());
             command_line.push(0);
         }
+    }
+    if let Some(console) = console
+        && let Some(creator) = &console.creator
+    {
+        return created_by_command(program, &command_line, console, creator, job);
     }
     let working_dir = match console {
         Some(console) => Some(wide(&console.working_dir)),

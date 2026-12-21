@@ -1,6 +1,7 @@
 //! The rules of Windows Defender Firewall: what they are, and how they are read.
 //! Reading needs no administrator rights. Changing them is in [`engine`].
 
+mod access;
 #[cfg(windows)]
 mod com;
 mod engine;
@@ -10,6 +11,7 @@ mod form;
 mod groups;
 mod preset;
 
+pub use access::*;
 pub use engine::*;
 pub use explain::*;
 pub use follow::*;

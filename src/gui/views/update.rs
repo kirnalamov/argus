@@ -145,7 +145,7 @@ impl Dashboard {
             ui,
             t!("Check for new versions"),
             t!(
-                "Once a day Argus asks GitHub for its latest release. Nothing about you or this computer is sent"
+                "Every three hours Argus asks GitHub for its latest release. Nothing about you or this computer is sent"
             ),
             &mut on,
         );

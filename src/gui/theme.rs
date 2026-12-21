@@ -10,6 +10,7 @@ use eframe::egui::{
 
 use super::catalog::Icon;
 use super::fonts::{self, HEADING, LIGHT, SEMIBOLD};
+use crate::config::ProtectedApp;
 
 pub const BACKGROUND: Color32 = Color32::from_rgb(0x0c, 0x0e, 0x0d);
 pub const PANEL: Color32 = Color32::from_rgb(0x17, 0x1a, 0x19);
@@ -454,6 +455,20 @@ impl Pictures {
     }
 
     /// Draws the first letter until there is an icon.
+    /// The icon of an app: its own, or for a console program without one the sign of
+    /// a terminal, else its first letter.
+    pub fn paint_app_icon(&self, ui: &Ui, rect: Rect, source: &str, app: &ProtectedApp) {
+        if app.console.is_some() && !self.icons.contains_key(source) {
+            paint_console_icon(ui, rect);
+        } else {
+            self.paint_icon(ui, rect, source, &app.name);
+        }
+    }
+
+    pub fn has_icon(&self, source: &str) -> bool {
+        self.icons.contains_key(source)
+    }
+
     pub fn paint_icon(&self, ui: &Ui, rect: Rect, source: &str, name: &str) {
         if let Some(texture) = self.icons.get(source) {
             let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
@@ -466,6 +481,14 @@ impl Pictures {
         let font = semibold(rect.height() * 0.5);
         painter.text(rect.center(), Align2::CENTER_CENTER, letter, font, TEXT);
     }
+}
+
+/// The sign of console programs: a prompt on a dark tile.
+pub fn paint_console_icon(ui: &Ui, rect: Rect) {
+    let painter = ui.painter();
+    painter.rect_filled(rect, rect.width() * 0.27, SELECTED);
+    let font = FontId::monospace(rect.height() * 0.38);
+    painter.text(rect.center(), Align2::CENTER_CENTER, ">_", font, GREEN);
 }
 
 pub fn smooth() -> TextureOptions {

@@ -20,7 +20,7 @@ use crate::backend::{
     ProcessId, Result, RunningProcess, SecurePath, SecurityBackend, Subscription, secure_launch,
     secure_launch_with,
 };
-use crate::config::{self, Config, ExitRule, OnWrongExit, ProtectedApp, SecureRoute};
+use crate::config::{self, Config, OnWrongExit, ProtectedApp, SecureRoute};
 use crate::geo_sync::ExitLocation;
 use crate::verify::{CheckError, ExitCheck, ExitVerifier};
 
@@ -63,6 +63,29 @@ pub enum Status {
     Failed(String),
     /// The agent has ended and cleaned up.
     Stopped,
+}
+
+/// Why apps stand still, for the journal.
+fn why_frozen(status: &Status) -> String {
+    match status {
+        Status::Checking | Status::Starting => t!(
+            "The exit of the tunnel is being checked. The apps go on as soon as it is confirmed."
+        )
+        .to_owned(),
+        Status::Blocked(reason) => tf!(
+            "The exit did not pass the check: {reason}. The apps stay frozen until it does.",
+            reason
+        ),
+        Status::PathDown(reason) => tf!(
+            "The tunnel is gone: {reason}. The apps go on when it is back.",
+            reason
+        ),
+        Status::Failed(reason) => tf!(
+            "Argus could not put its network rules in place: {reason}. The apps stay frozen so that nothing gets past the tunnel.",
+            reason
+        ),
+        _ => t!("The apps stand still while Argus changes its network rules.").to_owned(),
+    }
 }
 
 impl Status {
@@ -139,6 +162,8 @@ pub struct AppState {
     /// Processes of a console program that run its script past Argus, in the
     /// original interpreter, without any protection.
     pub outside: Vec<ProcessId>,
+    /// How often a command in a terminal started it under protection.
+    pub terminal_starts: u32,
 }
 
 /// Connections of an app that the filters closed.
@@ -504,6 +529,8 @@ struct Supervisor {
     /// Console programs running past Argus, by app.
     outside: BTreeMap<String, Vec<ProcessId>>,
     outside_seen: Option<Instant>,
+    /// Starts from a terminal, by app.
+    terminal_starts: BTreeMap<String, u32>,
 
     checks_started: u64,
     /// The only check whose result still counts.
@@ -582,6 +609,7 @@ impl Supervisor {
             console_launches: Vec::new(),
             outside: BTreeMap::new(),
             outside_seen: None,
+            terminal_starts: BTreeMap::new(),
             checks_started: 0,
             current_check: None,
             last_check: None,
@@ -669,8 +697,10 @@ impl Supervisor {
     fn handle(&mut self, event: Event) -> bool {
         match event {
             Event::Backend(BackendEvent::NetworkChanged) => {
+                // Most changes concern other adapters, addresses of no interest or
+                // routes of the system. Those that can bring another exit change the
+                // revision of the path, and `route_is_up` holds the apps for them.
                 self.unsettled = true;
-                self.doubt_exit();
                 self.check_soon();
             }
             // Only wakes the loop up.
@@ -685,6 +715,21 @@ impl Supervisor {
             }
             Event::Launch(app) => {
                 let known = self.config.apps.iter().find(|a| a.name == app);
+                // A console program started in a window of its own takes the window
+                // with it when it ends, and with it what it wrote, an error too.
+                // In a terminal it stays, and the command waits for a safe moment.
+                if let Some(console) = known.and_then(|app| app.console.as_ref())
+                    && known.is_some_and(|app| app.package.is_none())
+                {
+                    match self.backend.open_terminal(&console.command) {
+                        Ok(()) => log::info!("{}", tf!("{app}: opened in a terminal", app)),
+                        Err(error) => log::error!(
+                            "{}",
+                            tf!("{app}: could not open a terminal: {error}", app, error)
+                        ),
+                    }
+                    return true;
+                }
                 let wrong_exit =
                     known.is_some_and(|app| self.access(app) == Access::WrongExitFrozen);
                 if !self.is_open() || wrong_exit {
@@ -776,7 +821,7 @@ impl Supervisor {
 
     fn fail(&mut self, error: &BackendError) {
         self.current_check = None;
-        self.freeze_now();
+        self.freeze_now(why_frozen(&Status::Failed(error.to_string())));
         self.set_status(Status::Failed(error.to_string()));
     }
 
@@ -912,7 +957,7 @@ impl Supervisor {
             Ok(false) => t!("the network rules are gone").to_owned(),
             Err(error) => error.to_string(),
         };
-        self.freeze_now();
+        self.freeze_now(why_frozen(&Status::Failed(problem.clone())));
         self.current_check = None;
         self.set_status(Status::Failed(problem));
     }
@@ -966,7 +1011,7 @@ impl Supervisor {
         self.current_check = None;
         // This lifts the DNS guard, so that a VPN client can find its server. Apps must
         // stand still before that, or their lookups leak.
-        self.freeze_now();
+        self.freeze_now(why_frozen(&status));
         self.route = route;
         self.exit = None;
         self.latency = None;
@@ -1107,9 +1152,9 @@ impl Supervisor {
     }
 
     /// Freezes all apps, whatever the status says so far.
-    fn freeze_now(&mut self) {
+    fn freeze_now(&mut self, why: String) {
         self.list_processes();
-        self.freeze_all(self.processes.iter().map(|p| p.pid).collect());
+        self.freeze_all(self.processes.iter().map(|p| p.pid).collect(), why);
     }
 
     /// Whether the status or the app's own rules forbid it to run.
@@ -1129,7 +1174,28 @@ impl Supervisor {
     fn freeze(&mut self) {
         let processes = self.processes.iter();
         let pids = processes.filter(|p| self.must_freeze(p)).map(|p| p.pid);
-        self.freeze_all(pids.collect());
+        let why = if self.status.is_holding() {
+            why_frozen(&self.status)
+        } else {
+            t!("The exit is not one that the rules of these apps allow. They go on when it is.")
+                .to_owned()
+        };
+        self.freeze_all(pids.collect(), why);
+    }
+
+    /// The app that a process belongs to, by the name the person gave it.
+    fn app_name(&self, pid: ProcessId) -> String {
+        let Some(process) = self.processes.iter().find(|p| p.pid == pid) else {
+            return format!("{pid}");
+        };
+        let owns = |app: &&ProtectedApp| app.images().any(|image| *image == process.app);
+        match self.config.apps.iter().find(owns) {
+            Some(app) => app.name.clone(),
+            None => process
+                .app
+                .file_name()
+                .map_or_else(|| format!("{pid}"), |name| name.to_string_lossy().into()),
+        }
     }
 
     /// Resumes whatever may run again.
@@ -1170,8 +1236,10 @@ impl Supervisor {
         }
     }
 
-    fn freeze_all(&mut self, pids: Vec<ProcessId>) {
+    /// `why` goes into the journal, with the apps and how many of their processes.
+    fn freeze_all(&mut self, pids: Vec<ProcessId>, why: String) {
         let mut count = 0;
+        let mut apps: Vec<(String, usize)> = Vec::new();
         for pid in pids {
             if self.frozen.contains(&pid) {
                 continue;
@@ -1179,6 +1247,13 @@ impl Supervisor {
             let failed = match self.backend.freeze_tree(pid) {
                 Ok(report) => {
                     count += report.frozen.len();
+                    if !report.frozen.is_empty() {
+                        let name = self.app_name(pid);
+                        match apps.iter_mut().find(|(known, _)| *known == name) {
+                            Some((_, n)) => *n += report.frozen.len(),
+                            None => apps.push((name, report.frozen.len())),
+                        }
+                    }
                     self.frozen.extend(report.frozen);
                     if !report.settled {
                         log::warn!(
@@ -1212,7 +1287,19 @@ impl Supervisor {
             }
         }
         if count > 0 {
-            log::info!("{}", tf!("processes frozen: {count}", count));
+            // The first line is the entry, the others are its details.
+            let mut text = tf!("processes frozen: {count}", count);
+            text.push('\n');
+            text.push_str(&why);
+            for (name, n) in apps {
+                text.push('\n');
+                text.push_str(&tf!(
+                    "{name}: processes {n}, with the ones it started",
+                    name,
+                    n
+                ));
+            }
+            log::info!("{text}");
         }
     }
 
@@ -1262,29 +1349,6 @@ impl Supervisor {
             _ => now,
         };
         self.next_check = self.next_check.min(earliest.max(now + SETTLE));
-    }
-
-    /// Another exit may come through the same tunnel. Until it is checked, apps that
-    /// may use only certain exits wait, as for an exit that does not fit.
-    fn doubt_exit(&mut self) {
-        if !self.is_open() || self.check.is_none() || self.exit.is_none() {
-            return;
-        }
-        let restricted = self
-            .config
-            .apps
-            .iter()
-            .any(|app| app.exit_rule != ExitRule::Any);
-        if !restricted {
-            return;
-        }
-        log::info!(
-            "{}",
-            t!("the network has changed: apps limited to certain exits wait for the check")
-        );
-        self.exit = None;
-        // A check that is under way may still see the old exit.
-        self.current_check = None;
     }
 
     /// Checks run on their own thread, since a lost tunnel must be noticed even
@@ -1572,13 +1636,15 @@ impl Supervisor {
                         pid,
                         handle: launched.parent_handle,
                     });
+                    *self.terminal_starts.entry(name.clone()).or_default() += 1;
                     self.list_processes();
                 }
                 Err(BackendError::PathDown) => self.console_launches.push(request),
                 Err(error) => {
                     log::error!(
-                        "{}",
-                        tf!("{name}: could not be started: {error}", name, error)
+                        "{}\n{}",
+                        tf!("{name}: could not be started: {error}", name, error),
+                        launch_details(app, Some((&request.command, &request.launch)))
                     );
                     let _ = request.reply.send(ConsoleReply::Failed(error.to_string()));
                 }
@@ -1633,8 +1699,9 @@ impl Supervisor {
                 // The next evaluation notices it too. Try again afterwards.
                 Err(BackendError::PathDown) => self.launches.push(name),
                 Err(error) => log::error!(
-                    "{}",
-                    tf!("{name}: could not be started: {error}", name, error)
+                    "{}\n{}",
+                    tf!("{name}: could not be started: {error}", name, error),
+                    launch_details(app, None)
                 ),
             }
         }
@@ -1711,6 +1778,7 @@ impl Supervisor {
                     in_terminal: app.console.as_ref().is_some_and(|c| c.in_terminal),
                     in_copy: app.console.as_ref().is_some_and(|c| c.runtime.is_some()),
                     outside: self.outside.get(&app.name).cloned().unwrap_or_default(),
+                    terminal_starts: self.terminal_starts.get(&app.name).copied().unwrap_or(0),
                 }
             })
             .collect()
@@ -1727,6 +1795,27 @@ fn file_name(path: &Path) -> String {
         || path.display().to_string(),
         |n| n.to_string_lossy().into(),
     )
+}
+
+/// What was started how, for the details of a failed start in the journal.
+fn launch_details(app: &ProtectedApp, console: Option<(&str, &ConsoleLaunch)>) -> String {
+    let mut lines = vec![tf!("Program: {}", app.path.display())];
+    if !app.args.is_empty() {
+        lines.push(tf!("Arguments: {}", app.args.join(" ")));
+    }
+    match console {
+        Some((command, launch)) => {
+            let typed = format!("{command} {}", launch.raw_args.trim());
+            lines.push(tf!("Typed in a terminal: {}", typed.trim()));
+            lines.push(tf!("Folder: {}", launch.working_dir.display()));
+        }
+        None => {
+            if let Some(folder) = &app.working_dir {
+                lines.push(tf!("Folder: {}", folder.display()));
+            }
+        }
+    }
+    lines.join("\n")
 }
 
 #[cfg(test)]

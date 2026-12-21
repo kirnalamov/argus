@@ -275,6 +275,7 @@ fn a_console_launch_runs_as_a_child_of_the_command() {
             environment,
             working_dir: folder.path().to_owned(),
             raw_args: r#"%ARGUS_PROBE% "two  words" & cd & exit 7"#.into(),
+            creator: None,
         }),
         ..cmd("echo".into(), true)
     };
@@ -326,6 +327,7 @@ fn new_processes_of_console_programs_are_held() {
             environment: std::env::vars().collect(),
             working_dir: dir.path().to_owned(),
             raw_args: format!("x>\"{}\"", file.display()),
+            creator: None,
         }),
         ..cmd("echo".into(), true)
     };

@@ -10,6 +10,9 @@ mod quit;
 mod settings;
 mod update;
 mod usage;
+mod weak;
+
+pub use weak::Weaknesses;
 
 pub use add::ConsoleForm;
 pub use apps::NewIp;
@@ -574,12 +577,8 @@ impl Dashboard {
                 ui.label(theme::title(t!("Journal")));
             },
             |ui| {
-                if ui.add(theme::quiet(t!("Copy"))).clicked() {
-                    let lines = entries
-                        .iter()
-                        .map(|e| format!("{} {} {}\n", e.time, e.level, e.text));
-                    ui.ctx().copy_text(lines.collect());
-                }
+                let all: String = entries.iter().map(|e| as_text(e) + "\n").collect();
+                copy_button(ui, t!("Copy all"), &all);
                 ui.add_space(8.0);
                 theme::switch(ui, &mut self.warnings_only, t!("Only what matters"));
                 ui.label(t!("Only what matters"));
@@ -597,22 +596,50 @@ impl Dashboard {
                 ui.spacing_mut().item_spacing.y = 12.0;
                 for entry in &entries {
                     theme::separator(ui);
-                    ui.horizontal_top(|ui| {
-                        ui.label(RichText::new(&entry.time).size(15.0).color(MUTED));
+                    let (summary, details) = match entry.text.split_once('\n') {
+                        Some((summary, details)) => (summary, Some(details)),
+                        None => (entry.text.as_str(), None),
+                    };
+                    let open = self.journal_open == Some(entry.number);
+                    let row = ui.horizontal_top(|ui| {
+                        let time = RichText::new(&entry.time).size(15.0).color(MUTED);
+                        ui.add(Label::new(time).selectable(false));
                         ui.add_space(14.0);
                         let color = match entry.level {
                             log::Level::Error => RED,
                             log::Level::Warn => AMBER,
                             _ => TEXT,
                         };
-                        let text = RichText::new(sentence(&entry.text)).size(15.0).color(color);
-                        ui.add(Label::new(text).wrap());
+                        let more = if details.is_some() && !open {
+                            "  ›"
+                        } else {
+                            ""
+                        };
+                        let text = format!("{}{more}", sentence(summary));
+                        let text = RichText::new(text).size(15.0).color(color);
+                        ui.add(Label::new(text).wrap().selectable(false));
                     });
+                    let id = egui::Id::unique(("journal entry", entry.number));
+                    let hint = if open {
+                        t!("Click to hide the details")
+                    } else {
+                        t!("Click for the details and to copy")
+                    };
+                    let response = ui
+                        .interact(row.response.rect, id, Sense::click())
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .on_hover_text(hint);
+                    if response.clicked() {
+                        self.journal_open = (!open).then_some(entry.number);
+                    }
+                    if open {
+                        entry_details(ui, entry, details);
+                    }
                 }
             });
     }
 
-    pub(super) fn select(&mut self, app: &str) {
+    pub(in crate::gui) fn select(&mut self, app: &str) {
         self.selected = Some(app.to_owned());
         self.adding = false;
         self.choosing_country = false;
@@ -622,6 +649,14 @@ impl Dashboard {
     /// The key of the app's icon, which is requested if it is new. Programs from the
     /// catalog can have a better one than their file.
     pub(super) fn icon_of(&mut self, app: &ProtectedApp) -> String {
+        if let Some(console) = &app.console
+            && app.package.is_none()
+        {
+            let interpreter = console.runtime.is_some();
+            let source = super::catalog::console_icon_key(&app.path, &app.args, interpreter);
+            self.loader.load_icon(&source);
+            return source;
+        }
         let catalog = self.loader.catalog.as_ref().and_then(|c| c.as_ref().ok());
         let known = catalog.and_then(|programs| {
             programs.iter().find(|p| match &app.package {
@@ -649,6 +684,65 @@ fn explain(problem: &Problem) -> String {
         }
         Problem::NotConfigured => t!("Choose a tunnel or proxy first.").into(),
         Problem::Other(reason) => format!("{}.", sentence(reason).trim_end_matches('.')),
+    }
+}
+
+/// What a journal entry says, as it is copied.
+fn as_text(entry: &activity::Entry) -> String {
+    let kind = match entry.level {
+        log::Level::Error => t!("Error"),
+        log::Level::Warn => t!("Warning"),
+        _ => t!("Message"),
+    };
+    format!("{} {kind}: {}", entry.time, sentence(&entry.text))
+}
+
+fn entry_details(ui: &mut Ui, entry: &activity::Entry, details: Option<&str>) {
+    egui::Frame::new()
+        .fill(theme::PANEL)
+        .corner_radius(12)
+        .inner_margin(14)
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let kind = match entry.level {
+                log::Level::Error => t!("Error"),
+                log::Level::Warn => t!("Warning"),
+                _ => t!("Message"),
+            };
+            ui.label(theme::muted(format!("{kind} · {}", entry.time)));
+            let summary = entry.text.lines().next().unwrap_or_default();
+            ui.add(Label::new(RichText::new(sentence(summary)).size(15.0)).wrap());
+            match details {
+                Some(details) => {
+                    for line in details.lines() {
+                        let line = RichText::new(line).size(14.0).color(MUTED);
+                        ui.add(Label::new(line).wrap());
+                    }
+                }
+                None => {
+                    ui.label(theme::muted(t!("There is nothing more to this entry.")));
+                }
+            }
+            ui.add_space(6.0);
+            copy_button(ui, t!("Copy"), &as_text(entry));
+        });
+}
+
+/// A button that copies `text` and says so for a moment.
+fn copy_button(ui: &mut Ui, label: &str, text: &str) {
+    let id = egui::Id::unique(("copied", label));
+    let now = ui.input(|input| input.time);
+    let copied = ui
+        .data(|data| data.get_temp::<f64>(id))
+        .is_some_and(|at| now - at < 2.0);
+    let label = if copied { t!("Copied") } else { label };
+    if ui.add(theme::quiet(label)).clicked() {
+        ui.ctx().copy_text(text.to_owned());
+        ui.data_mut(|data| data.insert_temp(id, now));
+    }
+    if copied {
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(500));
     }
 }
 

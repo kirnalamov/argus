@@ -93,7 +93,7 @@ src/
   gui/firewall/preset.rs      ready-made sets of rules, and recognizing them
   gui/firewall/follow.rs      moves rules to the folder of a new version
   gui/firewall/groups.rs      rules grouped by program, verdicts, help text
-  gui/views/firewall.rs, gui/views/firewall/   the list, a rule page, the editor
+  gui/views/firewall.rs, gui/views/firewall/   programs and their page, every rule, the editor
   gui/catalog.rs              installed programs and their icons
   gui/loader.rs               reads and writes the firewall, reads the catalog, in the background
   gui/tray.rs, gui/icon.rs    tray icon, its commands and the drawn status icon
@@ -239,10 +239,9 @@ routes that clients add to reach their server outside the tunnel. In proxy mode 
 covers the proxy's process. A switch that leaves no such trace, for example inside
 a proxy client, is only noticed by the regular check: every `interval_secs`, or
 every 60 seconds without `[verification]`. Until then apps keep running at the new
-exit. Apps with an exit rule are held at every network change instead: the exit
-counts as unknown, which no rule allows, a check that was under way is ignored, and the
-next one starts after a second rather than after the usual gap of 10 seconds. Apps
-without a rule go on running meanwhile.
+exit. Other network changes only bring the next check forward, at most every 10
+seconds: Windows reports changes of every adapter, address and route, often every few
+seconds, and holding the apps for each of them would stop them all the time.
 
 **Child processes** with another executable get the same rules as soon as they are
 seen. They are listed in the dashboard and can be added to `helpers`, which covers
@@ -365,7 +364,7 @@ apps and the program. A running program cannot delete its own file, so a hidden 
 waits for its end.
 
 **Updating.** Unless `desktop.check_updates` is off, the dashboard asks GitHub for the
-latest release 20 seconds after the start and then once a day, an hour after a failure.
+latest release 20 seconds after the start and then every three hours, an hour after a failure.
 Only a release with a plain `x.y.z` tag that is newer than the running program is offered.
 “Update” works only in the installed copy with administrator rights: it downloads
 `Argus.exe` and `Argus.exe.sha256`, compares the file with that sum, its size and the
@@ -421,8 +420,45 @@ executables of the current version get the app's rules, which is deliberate: the
 whole app folder is the app. They are computed, never written to `config.toml`, and
 two configurations that differ only in them are equal.
 
-**Windows Firewall.** The page groups the rules by program and says in one sentence
-what each does. Argus cannot override a block there, and where outgoing traffic is
+**Windows Firewall.** The page is made for people who know nothing of networks: it lists
+programs, not rules, and says for each what it may do, in one of a few answers
+(`gui/firewall/access.rs`, `Verdict`): goes online, only through the tunnel, only the
+local network, internet blocked, or no permission where Windows wants a rule for every
+program. Tabs show the protected apps, the programs without internet, or all of them. A
+block "Needs attention" appears only for a protected app that Windows keeps offline, or
+that has no second lock. The page of a program offers four choices (`Allowance`): no
+limits, only through the tunnel, only the local network, block the internet. They are
+the presets of Argus, plus switching off the blocks of others (never deleting them) and,
+for "no limits", a switch for incoming connections. A fifth choice, "set up by hand",
+embeds the custom part of the editor (directions, adapters, ports, addresses, networks)
+with the rules it will make. The other programs of the app (updater, service, helpers,
+from `gui/related.rs`) are counted under the choices; a click lists them with their
+answers, and the ticked ones get the same choice, the others stay as they are. The tunnel
+client and Argus itself get "no limits" only. Each change can be taken back from the
+notice that follows it: `undo` inverts the changes against the rules as Windows keeps
+them afterwards.
+
+**Warnings.** Low on the left of the overview (`gui/views/weak.rs`), a block lists what
+leaves a gap in the protection, serious ones first (red), each tagged with where it comes
+from and with a button to the place that deals with it:
+- tunnel: DNS that is not kept in the tunnel; a tunnel adapter that Windows takes for an
+  ordinary network, so no second lock is possible;
+- firewall: a rule that cuts off the tunnel client, Argus or every program (it opens that
+  rule); Windows Firewall off for the current network; a protected app that Windows keeps
+  offline (it opens its page); protected apps without a second lock; rules for an old
+  version of a program;
+- apps: a console program running past Argus in a terminal opened before it was added;
+- Argus: no start with Windows; a time zone that does not follow the exit.
+
+Each warning can be closed, or all at once. A closed one stays closed while Argus runs,
+unless it changes (another app without a second lock, for example). The list is worked
+out every few seconds and the block is not shown when nothing is wrong.
+
+Rules of Windows itself (`@` resource groups, not of the tunnel client or a policy) and
+those of programs that are gone are left out and counted at the bottom, with a button that
+removes the latter. "All rules, for experts" opens the list of every rule: grouped by
+program, one sentence each, arrows for outgoing and incoming rules (green: they allow,
+red: they block, orange: both), and the editor. Argus cannot override a block there, and where outgoing traffic is
 blocked by default an app also needs an allow rule. The page of each app says whether
 it has one. That answer covers rules for programs, ports, addresses and adapters; rules
 for services, Store apps or single users are listed but not counted.
@@ -432,8 +468,9 @@ Windows keeps it by itself, so the app stays off cable and Wi-Fi while Argus is 
 updating or not yet started. It is not offered for a copy (offline without Argus anyway),
 when the tunnel adapter looks physical (the rule would cut the tunnel), or while the
 firewall is off for the current network. An app just added from the catalog or by its
-file gets a notice that says so. The firewall page opens with what it is and where its
-rules come from, and each rule tells who most likely made it: Windows (`@` resource
+file gets a notice that says so. Under its title the firewall page has one line of state:
+whether the firewall is on for the network of now, and, when outgoing connections need a
+rule, that programs without one stay offline. Each rule tells who most likely made it: Windows (`@` resource
 groups), the tunnel client, Argus, a group policy, a Store app, the prompt of Windows
 that lets a program on the network (inbound allow, no group), or an installer.
 
@@ -544,11 +581,37 @@ nothing but this: refuse administrator rights, connect to `\\.\pipe\argus-consol
 that administrators own the pipe, and send its arguments as typed, its folder, its
 environment and its standard handles, made inheritable. Argus checks the client process
 (its executable is in the folder, it is not elevated, it is the user of the desktop),
-waits until it is safe like any launch, and creates the program suspended with the command
-as `PROC_THREAD_ATTRIBUTE_PARENT_PROCESS`: the program inherits the command's token,
-console and handles. A handle to it, duplicated into the command, lets the command wait
-and pass on the exit code. Ctrl+C ends the command while it waits and goes to the program
-once it runs.
+waits until it is safe like any launch, and then asks the command to create the program
+suspended (`Reply::Create`). A new process gets the console of the process that creates
+it, whatever parent it is given, and Argus has none: created by Argus, a console program
+would get a console window of its own, write there and close it at its end, and the
+terminal would show nothing. Argus checks what the command created (a child of the
+command, the expected executable, a thread of that process), puts it in its job and
+resumes it. A handle to it, duplicated into the command, lets the command wait and pass
+on the exit code, which it also sends back for the journal. Before the program runs, the
+command says in one line on stderr that Argus protects it, unless stderr is a file or a
+pipe, and the dashboard counts the start for a notice. Ctrl+C ends the command
+while it waits and goes to the program once it runs.
+
+“Start” in the dashboard does not create a console program directly: in a console of its
+own, the window would close with the program and take its output, an error included.
+`open_terminal` starts `cmd.exe /k <command>` instead, as the user of the desktop and in
+the user's profile folder, and the command goes the way above. When the command is alone in
+its console, as when started from Run, it waits for Enter after an error or an exit code
+other than 0.
+
+The journal keeps one line per entry; details follow after a line break and show when
+the entry is clicked. The window library is built without a clipboard, so
+`gui/clipboard.rs` puts what egui copies on the clipboard of Windows at the end of each
+frame and turns Ctrl+V into a paste.
+
+Console programs seldom carry an icon, and Windows gives all of those the same plain one.
+`gui/catalog.rs` takes the icon of the program only when the file has one (an
+`RT_GROUP_ICON` resource), never that of an interpreter. Otherwise it looks for `icon.ico`,
+`logo.png` and the like in the folder of the program, or of the script up to the root of
+its package (`package.json`, `pyproject.toml`); folders above a package are not searched,
+since they belong to other things. Without a picture the dashboard draws the sign of a
+terminal.
 
 The job of such a program reports new processes under a key of its own. The event thread
 suspends each one at once; the supervisor resumes it after its next survey, filters and

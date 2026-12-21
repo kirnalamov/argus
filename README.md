@@ -17,7 +17,7 @@ of them at once.
 
 Everything happens on your computer: no account, no servers of our own and no telemetry.
 Argus contacts the outside for two things only: it asks, through the tunnel or proxy, what
-your external address is at the moment, and once a day it asks GitHub whether there is a
+your external address is at the moment, and every three hours it asks GitHub whether there is a
 newer version. Both can be switched off.
 
 ![Overview: protection is on, country of the exit, traffic and journal](docs/images/overview.png)
@@ -124,7 +124,7 @@ The button is there only in the installed copy with administrator rights; elsewh
 the new `Argus.exe`, start it and press “Update”. The version you have is on the start
 screen and in the settings.
 
-**The check.** At the start and then once a day, Argus asks
+**The check.** At the start and then every three hours, Argus asks
 `https://api.github.com/repos/kirnalamov/argus/releases/latest`. The request carries only
 what HTTP needs, with the User-Agent `Argus/<version>`: no identifier, no settings, no
 language. GitHub sees your address and the version, as with any download. If the check

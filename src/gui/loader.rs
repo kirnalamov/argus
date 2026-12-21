@@ -45,6 +45,9 @@ enum Answer {
     Icon(String, Option<Icon>),
 }
 
+/// How long a read catalog counts as current.
+const CATALOG_FRESH: std::time::Duration = std::time::Duration::from_secs(15);
+
 /// `None` until it has been read.
 type Loaded<T> = Option<Result<T, String>>;
 
@@ -58,6 +61,9 @@ pub struct Loader {
     /// The programs of the app that was asked about last.
     related: Option<(PathBuf, Option<Vec<Related>>)>,
     firewall_requested: bool,
+    /// When the catalog arrived last, and whether it is being read again.
+    catalog_read: Option<std::time::Instant>,
+    catalog_asked: bool,
     writing: bool,
     written: Option<Result<(), String>>,
     /// Icons that were asked for, whether or not they have arrived.
@@ -89,14 +95,28 @@ impl Loader {
             outdated: Vec::new(),
             related: None,
             firewall_requested: false,
+            catalog_read: None,
+            catalog_asked: false,
             writing: false,
             written: None,
             asked: HashSet::new(),
         }
     }
 
-    pub fn load_catalog(&self) {
+    pub fn load_catalog(&mut self) {
+        self.catalog_asked = true;
         let _ = self.requests.send(Request::Catalog);
+    }
+
+    /// Reads the catalog again if it is older than a moment: programs installed
+    /// meanwhile must show up. What was read before stays visible meanwhile.
+    pub fn refresh_catalog(&mut self) {
+        let stale = self
+            .catalog_read
+            .is_some_and(|read| read.elapsed() > CATALOG_FRESH);
+        if stale && !self.catalog_asked {
+            self.load_catalog();
+        }
     }
 
     /// What was read before stays visible meanwhile.
@@ -186,7 +206,11 @@ impl Loader {
         let mut icons = HashMap::new();
         for answer in self.answers.try_iter() {
             match answer {
-                Answer::Catalog(result) => self.catalog = Some(result),
+                Answer::Catalog(result) => {
+                    self.catalog = Some(result);
+                    self.catalog_read = Some(std::time::Instant::now());
+                    self.catalog_asked = false;
+                }
                 Answer::Firewall(result, outdated) => {
                     self.outdated = outdated;
                     self.firewall = Some(result.map(Arc::new));

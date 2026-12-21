@@ -7,6 +7,12 @@
 //!
 //! While it runs, files next to the configuration change the simulation:
 //! `tunnel-down` takes the tunnel away and `app-running` starts the first app.
+//!
+//! `ARGUS_SHOTS=<folder>` saves a picture on F12, `ARGUS_PREVIEW_HEIGHT` makes the
+//! window taller. With `ARGUS_PREVIEW_TAB` (`apps`,
+//! `firewall`, `journal`, `settings`) the window opens on that tab, `ARGUS_PREVIEW_PICK`
+//! selects an app or searches the firewall for it, `ARGUS_PREVIEW_PROGRAM` opens the
+//! firewall page of a program, and a picture is taken by itself.
 
 use std::collections::HashSet;
 use std::path::PathBuf;

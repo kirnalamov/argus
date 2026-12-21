@@ -5,8 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use eframe::egui::{
-    self, CollapsingHeader, Label, Rect, RichText, ScrollArea, Sense, Stroke, TextEdit, Ui, pos2,
-    vec2,
+    self, CollapsingHeader, Label, RichText, ScrollArea, Sense, Stroke, TextEdit, Ui, pos2, vec2,
 };
 
 use super::{Names, Nav, Page, Pending, describe};
@@ -91,6 +90,30 @@ impl Form {
             target: Some(rule),
             ..Self::default()
         }
+    }
+
+    /// Own settings for one program, on its page. It starts from its rules of Argus.
+    pub(super) fn manual(path: PathBuf, name: String, rules: &[Rule]) -> Self {
+        let mut form = Self::for_program(path, name);
+        form.prefill(rules);
+        form.preset = Preset::Custom;
+        form.parts = Some(Vec::new());
+        form
+    }
+
+    /// The other programs of the app that get the same rules. The rest stay as they are.
+    pub(super) fn set_parts(&mut self, chosen: Vec<Related>) {
+        let Some(program) = &self.program else {
+            return;
+        };
+        let main = Related {
+            path: program.path.clone(),
+            relative: PathBuf::new(),
+            part: Part::Main,
+            suggested: true,
+        };
+        let parts = std::iter::once(main).chain(chosen);
+        self.parts = Some(parts.map(|part| (part, true)).collect());
     }
 
     fn choose(&mut self, path: PathBuf, name: String) {
@@ -406,6 +429,77 @@ impl Dashboard {
         });
     }
 
+    /// "Set up by hand" on the page of a program: what to allow, ports, addresses and
+    /// adapters, the rules that will come of it, and "Save".
+    pub(super) fn manual_setup(
+        &mut self,
+        ui: &mut Ui,
+        firewall: &Arc<Firewall>,
+        form: &mut Form,
+        next: Page,
+    ) {
+        let admin = self.controller.is_administrator();
+        let busy = self.loader.is_busy();
+        let Some(program) = form
+            .program
+            .as_ref()
+            .map(|p| (p.path.clone(), p.name.clone()))
+        else {
+            return;
+        };
+        ui.add_enabled_ui(admin && !busy, |ui| {
+            theme::card(ui, |ui| choices_card(ui, form));
+            theme::card(ui, |ui| settings_card(ui, form));
+        });
+        let ops = form.ops(&firewall.rules, Defaults::of(firewall));
+        theme::card(ui, |ui| self.outcome_card(ui, form, &ops));
+        let hints = self.hints(firewall);
+        let mut dangers: Vec<Risk> = Vec::new();
+        for op in ops.iter().flatten() {
+            if let Op::Create(rule) | Op::Update { new: rule, .. } = op {
+                dangers.extend(risks(rule, &hints));
+            }
+        }
+        dangers.sort_by_key(|risk| *risk as u8);
+        dangers.dedup();
+        for risk in &dangers {
+            theme::notice(ui, RED, |ui| {
+                ui.label(risk.text());
+            });
+        }
+        if self.firewall_ui.tunnel_looks_physical && form.needs_virtual_tunnel() {
+            theme::notice(ui, RED, |ui| {
+                ui.label(
+                    t!("To Windows, the adapter of your tunnel looks like an ordinary network card. Blocking cable and Wi-Fi would close the tunnel to the program, too. To let it out only through the tunnel, add it on the “Apps” page."),
+                );
+            });
+        }
+        if let Ok(ops) = &ops
+            && self.opens_a_way_past_the_vpn(firewall, ops)
+        {
+            theme::notice(ui, AMBER, |ui| {
+                ui.label(
+                    t!("At the moment the tunnel client lets no program past the tunnel. With this rule, the program could reach the internet without the tunnel. To prevent that, choose the adapters “Only the tunnel”."),
+                );
+            });
+        }
+        let ready = admin && !busy && ops.as_ref().is_ok_and(|ops| !ops.is_empty());
+        ui.horizontal(|ui| {
+            let text = if dangers.is_empty() {
+                t!("Save")
+            } else {
+                t!("Save anyway")
+            };
+            if ui.add_enabled(ready, theme::primary(text)).clicked()
+                && let Ok(ops) = ops
+            {
+                let message = tf!("Rules for “{}” saved.", program.1);
+                self.write_with_undo(ops, message, next);
+            }
+            ui.label(theme::muted(t!("The change can be taken back")));
+        });
+    }
+
     /// The result in plain words, and the rules behind it.
     fn outcome_card(&self, ui: &mut Ui, form: &Form, ops: &Result<Vec<Op>, String>) {
         ui.label(theme::heading(t!("What will come of it"), 16.0));
@@ -543,6 +637,7 @@ impl Dashboard {
             } else {
                 file_name(&program.path)
             }),
+            done: Some(ops.clone()),
         });
         self.loader.write_firewall(ops);
     }
@@ -605,110 +700,13 @@ impl Dashboard {
 
     /// The installed programs, and the ones that Argus protects first.
     fn picker(&mut self, ui: &mut Ui, form: &mut Form) {
-        theme::row(
-            ui,
-            |ui| {
-                ui.label(theme::heading(t!("Which program?"), 18.0));
-            },
-            |ui| {
-                if ui.add(theme::quiet(t!("Back"))).clicked() {
-                    form.picking = false;
-                }
-                if ui.add(theme::quiet(t!("Choose a file…"))).clicked()
-                    && let Some(path) = pick_program(t!("Choose a program"))
-                {
-                    let name = program_name(&path, None);
-                    form.choose(path, name);
-                }
-            },
-        );
-        let width = ui.available_width() - 24.0;
-        theme::search(ui, &mut form.search, t!("Find a program"), width);
-        ui.add_space(4.0);
-        let mut entries: Vec<(String, PathBuf, String, bool)> = Vec::new();
-        let apps = self
-            .controller
-            .config()
-            .map(|c| c.apps.clone())
-            .unwrap_or_default();
-        for app in &apps {
-            let icon = self.icon_of(app);
-            entries.push((app.name.clone(), app.path.clone(), icon, true));
+        let mut search = std::mem::take(&mut form.search);
+        match self.picker_for_editor(ui, &mut search) {
+            None => form.picking = false,
+            Some(Some((path, name))) => form.choose(path, name),
+            Some(None) => {}
         }
-        let catalog = self.loader.catalog.as_ref().and_then(|c| c.as_ref().ok());
-        for program in catalog.into_iter().flatten() {
-            if !apps.iter().any(|app| same_image(&app.path, &program.path)) {
-                entries.push((
-                    program.name.clone(),
-                    program.path.clone(),
-                    program.icon.clone(),
-                    false,
-                ));
-            }
-        }
-        let wanted = form.search.trim().to_lowercase();
-        entries.retain(|(name, path, ..)| {
-            name.to_lowercase().contains(&wanted)
-                || file_name(path).to_lowercase().contains(&wanted)
-        });
-        if self.loader.catalog.is_none() {
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label(t!("Reading the list of programs…"));
-            });
-        } else if entries.is_empty() {
-            ui.label(
-                RichText::new(t!(
-                    "Nothing found. A program can also be given with “Choose a file…”."
-                ))
-                .color(MUTED),
-            );
-        }
-        let mut chosen = None;
-        ui.spacing_mut().item_spacing.y = 2.0;
-        ScrollArea::vertical()
-            .id_salt("picker")
-            .auto_shrink(false)
-            .max_height(440.0)
-            .show_rows(ui, 52.0, entries.len(), |ui, visible| {
-                for (name, path, icon, protected) in &entries[visible] {
-                    let size = vec2(ui.available_width(), 50.0);
-                    let response = crate::gui::views::entry(ui, size, false, name);
-                    let rect = response.rect.shrink2(vec2(10.0, 7.0));
-                    let picture = Rect::from_min_size(
-                        pos2(rect.left(), rect.center().y - 17.0),
-                        vec2(34.0, 34.0),
-                    );
-                    self.loader.load_icon(icon);
-                    self.pictures.paint_icon(ui, picture, icon, name);
-                    let left = picture.right() + 12.0;
-                    let line = |top: f32| {
-                        Rect::from_min_max(
-                            pos2(left, rect.center().y + top),
-                            pos2(rect.right(), rect.center().y + top + 20.0),
-                        )
-                    };
-                    theme::cell(ui, line(-19.0), name, theme::semibold(14.0), TEXT);
-                    let (text, color) = if *protected {
-                        (t!("Protected by Argus").to_owned(), GREEN)
-                    } else {
-                        (file_name(path), MUTED)
-                    };
-                    theme::cell(
-                        ui,
-                        line(0.0),
-                        &text,
-                        egui::FontId::proportional(12.5),
-                        color,
-                    );
-                    if response.on_hover_text(path.display().to_string()).clicked() {
-                        chosen = Some((path.clone(), name.clone()));
-                    }
-                }
-            });
-        if let Some((path, name)) = chosen {
-            form.choose(path, name);
-        }
+        form.search = search;
     }
 }
 

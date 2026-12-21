@@ -13,7 +13,7 @@ use crate::gui::theme::{self, AMBER, GREEN, MUTED, RED, TEXT};
 
 impl Dashboard {
     /// What tells the VPN client and Argus from other programs.
-    pub(super) fn hints(&self, firewall: &Firewall) -> Hints {
+    pub(in crate::gui::views) fn hints(&self, firewall: &Firewall) -> Hints {
         let route = self.controller.config().map(|config| &config.route);
         let interface = match route {
             Some(SecureRoute::Tunnel(
@@ -282,6 +282,7 @@ impl Dashboard {
             message: tf!("Rule “{}” {word}.", rule.name, word),
             next: Page::Rule(Box::new(after)),
             search: None,
+            done: None,
         });
         let op = Op::Enable {
             rule: rule.clone(),
@@ -295,6 +296,7 @@ impl Dashboard {
             message: tf!("Rule “{}” deleted.", rule.name),
             next: Page::List,
             search: None,
+            done: None,
         });
         self.loader.write_firewall(vec![Op::Delete(rule.clone())]);
     }

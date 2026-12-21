@@ -159,6 +159,10 @@ impl SecurityBackend for Fake {
     fn filters_active(&self) -> Result<bool> {
         Ok(self.world().filters.is_some())
     }
+    fn open_terminal(&self, command: &str) -> Result<()> {
+        self.world().note(format!("terminal {command}"));
+        Ok(())
+    }
     fn spawn_suspended(&self, _: &LaunchSpec) -> Result<Box<dyn SuspendedProcess>> {
         let mut world = self.world();
         if let Some(action) = world.on_spawn.take() {
@@ -822,17 +826,23 @@ fn another_address_in_the_same_country_counts_as_a_change() {
 }
 
 #[test]
-fn a_network_change_holds_apps_limited_to_an_exit_until_it_is_checked() {
+fn a_network_change_that_leaves_the_tunnel_alone_does_not_freeze_the_apps() {
     let (mut rig, second) = two_apps("exit_rule='country'\nallowed_country='NL'");
     assert_eq!(situation(&rig, &second), (true, true));
+    // Windows reports changes of every adapter, often every few seconds.
+    for _ in 0..3 {
+        rig.supervisor
+            .handle(Event::Backend(BackendEvent::NetworkChanged));
+        rig.supervisor.evaluate();
+        assert_eq!(situation(&rig, &app_path()), (true, true));
+        assert_eq!(situation(&rig, &second), (true, true));
+    }
+    // A change of the tunnel's addresses or routes may bring another server.
+    rig.fake.world().revision += 1;
     rig.supervisor
         .handle(Event::Backend(BackendEvent::NetworkChanged));
     rig.supervisor.evaluate();
-    // Another server may have come through the same tunnel.
-    assert_eq!(situation(&rig, &app_path()), (true, true));
     assert_eq!(situation(&rig, &second), (false, false));
-    // The check does not wait for the usual gap.
-    assert!(rig.supervisor.next_check <= Instant::now() + SETTLE);
     rig.check_now();
     assert_eq!(situation(&rig, &second), (true, true));
 }
@@ -840,6 +850,7 @@ fn a_network_change_holds_apps_limited_to_an_exit_until_it_is_checked() {
 #[test]
 fn a_connection_closed_while_the_exit_is_checked_says_so() {
     let (mut rig, second) = two_apps("exit_rule='country'\nallowed_country='NL'");
+    rig.fake.world().revision += 1;
     rig.supervisor
         .handle(Event::Backend(BackendEvent::NetworkChanged));
     rig.supervisor.evaluate();
@@ -853,6 +864,25 @@ fn a_connection_closed_while_the_exit_is_checked_says_so() {
         rig.supervisor.why_closed(&app, &connection),
         ClosedWhy::NoPath
     );
+}
+
+#[test]
+fn a_console_program_started_from_the_dashboard_opens_in_a_terminal() {
+    let mut rig = Rig::protected();
+    let text = format!(
+        "[tunnel]\ninterface='wg0'\n[[app]]\nname='tool'\npath='{}'\nconsole={{command='tool'}}",
+        app_path().display()
+    );
+    rig.supervisor
+        .reload(Config::parse(&text).unwrap(), Some(rig.check.clone()));
+    rig.settle();
+    rig.fake.world().log.clear();
+    rig.supervisor.handle(Event::Launch("tool".into()));
+    rig.settle();
+    // In a window of its own, it would vanish with its output when it ends.
+    let log = rig.fake.world().log.clone();
+    assert!(log.contains(&"terminal tool".to_owned()), "{log:?}");
+    assert!(!log.contains(&"launch".to_owned()), "{log:?}");
 }
 
 #[test]

@@ -87,7 +87,7 @@ impl Dashboard {
             ui.set_width(620.0);
             ui.horizontal(|ui| {
                 let (rect, _) = ui.allocate_exact_size(vec2(40.0, 40.0), egui::Sense::hover());
-                self.pictures.paint_icon(ui, rect, &icon, &app.name);
+                self.pictures.paint_app_icon(ui, rect, &icon, &app);
                 ui.add_space(6.0);
                 ui.vertical(|ui| {
                     ui.label(theme::heading(&app.name, 20.0));

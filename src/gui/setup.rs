@@ -504,6 +504,10 @@ fn pair(ui: &mut Ui, first: &str, second: &str) -> (bool, bool) {
 }
 
 impl eframe::App for Window {
+    fn raw_input_hook(&mut self, _: &egui::Context, input: &mut egui::RawInput) {
+        super::clipboard::add_paste(input);
+    }
+
     fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
         self.listen();
         let ctx = ui.ctx().clone();
@@ -518,6 +522,7 @@ impl eframe::App for Window {
             pos2(screen.right() - 34.0, screen.bottom() - 22.0),
         );
         ui.scope_builder(UiBuilder::new().max_rect(place), |ui| self.contents(ui));
+        super::clipboard::serve(&ctx);
     }
 }
 

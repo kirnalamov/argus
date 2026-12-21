@@ -500,6 +500,7 @@ mod tests {
             in_terminal: false,
             in_copy: false,
             outside: Vec::new(),
+            terminal_starts: 0,
         }
     }
 

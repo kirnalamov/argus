@@ -11,7 +11,7 @@ use crate::update::{self, Release};
 
 /// The network may not be up yet right after signing in.
 const FIRST: Duration = Duration::from_secs(20);
-const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+const EVERY: Duration = Duration::from_secs(3 * 60 * 60);
 const AFTER_FAILURE: Duration = Duration::from_secs(60 * 60);
 /// The speed is the average over this long, so that it does not jump.
 const SPEED_WINDOW: Duration = Duration::from_secs(3);
@@ -150,7 +150,7 @@ impl UpdateUi {
         }
     }
 
-    /// Right now, rather than once a day.
+    /// Right now, rather than at the next regular check.
     pub fn check_now(&mut self) {
         self.next = Some(Instant::now());
     }
@@ -186,7 +186,7 @@ impl UpdateUi {
                 match result {
                     _ if !enabled => {}
                     Ok(found) => {
-                        self.next = Some(now + DAY);
+                        self.next = Some(now + EVERY);
                         self.checked = Some(Checked::Latest);
                         self.found = found;
                     }

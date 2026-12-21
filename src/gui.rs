@@ -5,6 +5,7 @@ mod autostart;
 #[cfg(windows)]
 mod canvas;
 mod catalog;
+mod clipboard;
 mod clock;
 mod controller;
 mod desktop;
@@ -164,9 +165,15 @@ pub fn run_preview(
 }
 
 fn run_with(backend: Arc<dyn SecurityBackend>, file: PathBuf, mode: Mode) -> Result<(), String> {
+    // A taller window shows more of a long page in a picture of the preview.
+    let height = std::env::var("ARGUS_PREVIEW_HEIGHT")
+        .ok()
+        .filter(|_| mode.preview)
+        .and_then(|height| height.parse::<f32>().ok())
+        .unwrap_or(800.0);
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1280.0, 800.0])
+            .with_inner_size([1280.0, height])
             .with_min_inner_size([1080.0, 640.0])
             .with_visible(!mode.hidden)
             .with_icon(icon::draw(&Status::Protected, 64)),
@@ -221,6 +228,8 @@ struct Dashboard {
     told: Option<Receiver<Told>>,
     desktop_ui: views::DesktopUi,
     screenshot: Option<OnScreenshot>,
+    /// In the preview, when to take a picture by itself.
+    shoot_at: Option<Instant>,
     /// Where the user lives.
     own: Option<Place>,
     protected_since: Option<Instant>,
@@ -235,6 +244,7 @@ struct Dashboard {
     adapters: Vec<String>,
     /// The tunnel that Argus would choose by itself, or why it cannot.
     found_tunnel: Result<Option<String>, String>,
+    weak: views::Weaknesses,
     adapters_read: Option<Instant>,
     updates_followed: Option<Instant>,
     autostart: AutostartUi,
@@ -272,6 +282,8 @@ struct Dashboard {
     firewall_filter: views::Filter,
     firewall_ui: views::FirewallUi,
     warnings_only: bool,
+    /// The journal entry whose details are shown.
+    journal_open: Option<u64>,
     quitting: bool,
     /// Protected apps run, and the user is asked whether to quit all the same.
     quit_asked: bool,
@@ -352,6 +364,9 @@ impl Dashboard {
         dashboard.head = Head::load(ctx);
         dashboard.hides = stays_hidden;
         dashboard.splash = (!mode.hidden).then(Splash::new);
+        if mode.preview {
+            dashboard.preview_from_environment();
+        }
         let controller = &dashboard.controller;
         // Without the rights, most of what the cards are about cannot be used yet.
         if controller.is_administrator() {
@@ -403,6 +418,7 @@ impl Dashboard {
             told: None,
             desktop_ui: views::DesktopUi::default(),
             screenshot: None,
+            shoot_at: None,
             own: None,
             protected_since: None,
             synced: None,
@@ -412,6 +428,7 @@ impl Dashboard {
             error: None,
             adapters: Vec::new(),
             found_tunnel: Ok(None),
+            weak: views::Weaknesses::default(),
             adapters_read: None,
             updates_followed: None,
             autostart: AutostartUi::default(),
@@ -436,6 +453,7 @@ impl Dashboard {
             firewall_filter: views::Filter::All,
             firewall_ui: views::FirewallUi::default(),
             warnings_only: false,
+            journal_open: None,
             quitting: false,
             quit_asked: false,
             hides: false,
@@ -695,11 +713,47 @@ impl Dashboard {
     }
 }
 
+impl Dashboard {
+    /// For working on the looks without clicking through: `ARGUS_PREVIEW_TAB` opens a
+    /// tab (`apps`, `firewall`, `journal`, `settings`), `ARGUS_PREVIEW_PICK` the app or
+    /// the firewall entry of that name, and with `ARGUS_SHOTS` a picture is taken
+    /// after a few seconds.
+    fn preview_from_environment(&mut self) {
+        let wanted = std::env::var("ARGUS_PREVIEW_TAB").unwrap_or_default();
+        self.tab = match wanted.as_str() {
+            "apps" => Tab::Apps,
+            "firewall" => Tab::Firewall,
+            "journal" => Tab::Journal,
+            "settings" => Tab::Settings,
+            _ => self.tab,
+        };
+        if let Ok(program) = std::env::var("ARGUS_PREVIEW_PROGRAM") {
+            let path = std::path::PathBuf::from(program);
+            let name = firewall::program_name(&path, None);
+            self.firewall_ui.open_program(path, name);
+        }
+        if let Ok(pick) = std::env::var("ARGUS_PREVIEW_PICK") {
+            self.selected = Some(pick.clone());
+            self.firewall_search = pick;
+        }
+        if self.screenshot.is_some() && !wanted.is_empty() {
+            self.splash = None;
+            self.shoot_at = Some(Instant::now() + Duration::from_secs(4));
+        }
+    }
+}
+
 impl eframe::App for Dashboard {
     /// Also runs while the window is hidden.
     fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        let due = self.shoot_at.is_some_and(|at| Instant::now() >= at);
+        if due {
+            self.shoot_at = None;
+        } else if self.shoot_at.is_some() {
+            ctx.request_repaint_after(Duration::from_millis(200));
+        }
         if let Some(screenshot) = &self.screenshot
-            && ctx.input(|input| input.key_pressed(egui::Key::F12))
+            && (due || ctx.input(|input| input.key_pressed(egui::Key::F12)))
         {
             let screenshot = screenshot.clone();
             ctx.request_screenshot(move |image| screenshot(&image));
@@ -750,6 +804,10 @@ impl eframe::App for Dashboard {
         }
     }
 
+    fn raw_input_hook(&mut self, _: &egui::Context, input: &mut egui::RawInput) {
+        clipboard::add_paste(input);
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
         let mut actions = Vec::new();
         self.show(ui, &mut actions);
@@ -758,6 +816,7 @@ impl eframe::App for Dashboard {
         for action in actions {
             self.perform(&ctx, action);
         }
+        clipboard::serve(&ctx);
         // New log lines and adapters do not announce themselves.
         ctx.request_repaint_after(Duration::from_secs(1));
     }
@@ -901,6 +960,7 @@ mod tests {
             in_terminal: false,
             in_copy: false,
             outside: Vec::new(),
+            terminal_starts: 0,
         }];
         rig.dashboard.obey(&ctx, TrayCommand::Quit, &state);
         assert!(rig.dashboard.quit_asked);

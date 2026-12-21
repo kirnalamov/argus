@@ -95,6 +95,7 @@ impl Dashboard {
         theme::search(ui, &mut self.catalog_search, t!("Find a program"), width);
         ui.add_space(4.0);
 
+        self.loader.refresh_catalog();
         let programs: Vec<Program> = match &self.loader.catalog {
             None => {
                 ui.horizontal(|ui| {
@@ -354,7 +355,20 @@ impl Dashboard {
                 for row in rows {
                     ui.horizontal(|ui| {
                         for found in programs.iter().skip(row * columns).take(columns) {
-                            if console_tile(ui, size, config, found) {
+                            let source = super::super::catalog::console_icon_key(
+                                &found.resolved.program,
+                                &found.resolved.args,
+                                found.resolved.runtime.is_some(),
+                            );
+                            self.loader.load_icon(&source);
+                            let icon = self.pictures.has_icon(&source).then_some(&self.pictures);
+                            if console_tile(
+                                ui,
+                                size,
+                                config,
+                                found,
+                                icon.map(|p| (p, source.as_str())),
+                            ) {
                                 clicked = Some((found.command.clone(), found.resolved.clone()));
                             }
                         }
@@ -448,7 +462,13 @@ fn discover() -> Vec<Discovered> {
 }
 
 /// Returns whether it was clicked.
-fn console_tile(ui: &mut Ui, size: egui::Vec2, config: &Config, found: &Discovered) -> bool {
+fn console_tile(
+    ui: &mut Ui,
+    size: egui::Vec2,
+    config: &Config,
+    found: &Discovered,
+    icon_source: Option<(&theme::Pictures, &str)>,
+) -> bool {
     let command = &found.command;
     let is_protected = config.apps.iter().any(|app| {
         app.console
@@ -458,15 +478,12 @@ fn console_tile(ui: &mut Ui, size: egui::Vec2, config: &Config, found: &Discover
     let response = entry(ui, size, false, command);
     let rect = response.rect.shrink2(vec2(16.0, 8.0));
     let icon = Rect::from_min_size(pos2(rect.left(), rect.center().y - 20.0), vec2(40.0, 40.0));
-    ui.painter().rect_filled(icon, 11, theme::SELECTED);
-    ui.painter().text(
-        icon.center(),
-        egui::Align2::CENTER_CENTER,
-        ">_",
-        FontId::monospace(15.0),
-        GREEN,
-    );
-    let left = icon.right() + 12.0;
+    let place = icon;
+    match icon_source {
+        Some((pictures, source)) => pictures.paint_icon(ui, place, source, command),
+        None => theme::paint_console_icon(ui, place),
+    }
+    let left = place.right() + 12.0;
     let middle = rect.center().y;
     let line = |top: f32| {
         Rect::from_min_max(

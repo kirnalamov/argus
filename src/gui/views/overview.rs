@@ -122,6 +122,13 @@ impl Dashboard {
                     });
                 });
         });
+        // Low on the left, where the head fades out.
+        let area = Rect::from_min_max(
+            // Right of the navigation, which lies over the page.
+            pos2(page.left() + 116.0, page.top()),
+            pos2(column.left() - 20.0, page.bottom() - 16.0),
+        );
+        self.weak_settings(ui, area, state);
     }
 
     /// The state of the tunnel, its address and DNS, in one line.
@@ -658,10 +665,16 @@ impl Dashboard {
                 _ if entry.text == Status::Protected.to_string() => GREEN,
                 _ => TEXT,
             };
-            let words = sentence(&entry.text);
+            let words = sentence(entry.text.lines().next().unwrap_or_default());
             theme::cell(ui, text, &words, font, color);
-            ui.interact(row, ui.scope_id().with(("event", number)), Sense::hover())
-                .on_hover_text(words);
+            let response = ui
+                .interact(row, ui.scope_id().with(("event", number)), Sense::click())
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text(format!("{words}\n{}", t!("Click for the details")));
+            if response.clicked() {
+                self.journal_open = Some(entry.number);
+                self.tab = Tab::Journal;
+            }
         }
         if entries.is_empty() {
             let place = left.left_top() + vec2(0.0, 40.0);
@@ -700,7 +713,7 @@ impl Dashboard {
             let icon =
                 Rect::from_center_size(pos2(row.left() + 14.0, row.center().y), vec2(28.0, 28.0));
             let source = self.icon_of(app);
-            self.pictures.paint_icon(ui, icon, &source, &app.name);
+            self.pictures.paint_app_icon(ui, icon, &source, app);
             let live = state.apps.iter().find(|live| live.name == app.name);
             let (text, color) = describe(state, live);
             let font = FontId::proportional(13.0);

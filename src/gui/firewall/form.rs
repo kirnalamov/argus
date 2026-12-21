@@ -493,13 +493,13 @@ impl Hints {
         }
     }
 
-    fn is_vpn(&self, program: &Path) -> bool {
+    pub fn is_vpn(&self, program: &Path) -> bool {
         let path = program.to_string_lossy().to_lowercase();
         self.programs.iter().any(|known| same_image(known, program))
             || self.words.iter().any(|word| path.contains(word.as_str()))
     }
 
-    fn is_own(&self, program: &Path) -> bool {
+    pub fn is_own(&self, program: &Path) -> bool {
         self.own
             .as_ref()
             .is_some_and(|own| same_image(own, program))

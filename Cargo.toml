@@ -1,6 +1,6 @@
 [package]
 name = "argus"
-version = "0.3.2"
+version = "0.3.3"
 edition = "2024"
 rust-version = "1.88"
 description = "Local, account-free per-application network kill switch"
@@ -27,7 +27,7 @@ required-features = ["gui"]
 default = []
 # The dashboard and tray (`argus-gui`). Off by default so that the enforcement core
 # builds without any GUI dependencies.
-gui = ["dep:eframe", "dep:rfd", "dep:tray-icon"]
+gui = ["dep:eframe", "dep:png", "dep:rfd", "dep:tray-icon"]
 # Compiles the .mmdb file named by the ARGUS_GEO_DB environment variable into the
 # binary. Check its license first: GeoLite2 restricts redistribution, and DB-IP
 # Lite requires attribution.
@@ -47,6 +47,8 @@ toml = "1"
 toml_edit = "0.25"
 # `glow` (OpenGL) is far smaller than the default wgpu renderer.
 eframe = { version = "0.38", default-features = false, features = ["default_fonts", "glow"], optional = true }
+# Icons of console programs that lie next to them as pictures. Already used by eframe.
+png = { version = "0.18", optional = true }
 rfd = { version = "0.18", default-features = false, optional = true }
 # tray-icon re-exports its own muda as `tray_icon::menu`. Use that re-export
 # rather than a separate muda dependency, so the menu types always match.
@@ -71,12 +73,15 @@ features = [
     "Win32_Security_Authorization",
     "Win32_Storage_FileSystem",
     "Win32_System_Console",
+    "Win32_System_DataExchange",
     "Win32_System_Diagnostics_Etw",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_Environment",
     "Win32_System_IO",
     "Win32_System_JobObjects",
     "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_Ole",
     "Win32_System_Pipes",
     "Win32_System_Registry",
     "Win32_System_Rpc",

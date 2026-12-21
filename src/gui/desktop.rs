@@ -107,11 +107,13 @@ pub struct Notice {
 }
 
 /// Notices when Argus closed connections of an app, as often as the supervisor
-/// finds it worth telling, and when a console program runs past it.
+/// finds it worth telling, when a command in a terminal started a console program
+/// under protection, and when one runs past it.
 #[derive(Debug, Default)]
 pub struct ClosedWatch {
     told: HashMap<String, u32>,
     outside: HashMap<String, Vec<ProcessId>>,
+    started: HashMap<String, u32>,
 }
 
 impl ClosedWatch {
@@ -124,6 +126,17 @@ impl ClosedWatch {
             let known = self.told.insert(app.name.clone(), closed.told);
             if closed.told > known.unwrap_or(0) {
                 notice = Some(closed_notice(&app.name, closed));
+            }
+        }
+        for app in &state.apps {
+            let known = self.started.insert(app.name.clone(), app.terminal_starts);
+            if app.terminal_starts > known.unwrap_or(0) {
+                notice = Some(Notice {
+                    title: tf!("{}: protected", shorten(&app.name, 18)),
+                    text: shorten(t!("Started from a terminal, under Argus"), LINE),
+                    country: String::new(),
+                    warning: false,
+                });
             }
         }
         for app in &state.apps {
@@ -1277,6 +1290,34 @@ mod tests {
     }
 
     #[test]
+    fn each_start_from_a_terminal_is_announced_once() {
+        use crate::supervisor::{Access, AppRun, AppState};
+        let mut state = protected("NL", None);
+        let mut app = AppState {
+            name: "gemini-api".into(),
+            run: AppRun::Running,
+            access: Access::Open,
+            waiting: false,
+            found: Vec::new(),
+            processes: Vec::new(),
+            closed: None,
+            in_terminal: true,
+            in_copy: false,
+            outside: Vec::new(),
+            terminal_starts: 0,
+        };
+        state.apps = vec![app.clone()];
+        let mut watch = ClosedWatch::default();
+        assert_eq!(watch.changed(&state), None);
+        app.terminal_starts = 1;
+        state.apps = vec![app.clone()];
+        let notice = watch.changed(&state).unwrap();
+        assert_eq!(notice.title, "gemini-api: protected");
+        assert!(!notice.warning);
+        assert_eq!(watch.changed(&state), None, "told once");
+    }
+
+    #[test]
     fn a_closed_connection_is_announced_each_time_it_is_told() {
         use crate::supervisor::{Access, AppRun, AppState, ClosedWhy};
         let mut state = protected("NL", None);
@@ -1297,6 +1338,7 @@ mod tests {
             in_terminal: false,
             in_copy: false,
             outside: Vec::new(),
+            terminal_starts: 0,
         };
         state.apps = vec![app.clone()];
         let mut watch = ClosedWatch::default();
