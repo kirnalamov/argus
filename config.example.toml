@@ -134,3 +134,12 @@ helpers = [
 # venv = 'C:\Users\me\pipx\venvs\aider-chat'
 # Typing the command in a terminal starts the program under protection (default).
 # in_terminal = true
+
+# A site that the browser extension of Argus opens only at certain exits. Elsewhere,
+# and while Argus cannot be reached, the browser shows a page from Argus instead. Add
+# rules from the extension rather than by hand. `subdomains` (default true) also covers
+# every name below `domain`; an empty `allowed_ips` keeps the site closed.
+# [[site]]
+# domain = "github.com"
+# subdomains = true
+# allowed_ips = [{ ip = "203.0.113.7", country = "NL" }]

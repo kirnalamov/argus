@@ -1,0 +1,717 @@
+//! The link between Argus and its browser extension.
+//!
+//! A browser starts Argus.exe itself as the extension's native messaging host. That
+//! copy runs without administrator rights and does nothing but pass messages: it
+//! asks the running Argus over a named pipe and forwards the answers. The extension
+//! talks to it in the browser's framing, a length and then JSON; the pipe carries one
+//! JSON object per line.
+//!
+//! What the extension learns is a [`Snapshot`]: the state of the protection, the exit
+//! and the rules for sites. What it may ask for is narrow: to add a rule, which only
+//! ever closes a site, and to note that a site is no longer checked in one browser.
+
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::net::IpAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+
+use crate::backend::SecurePath;
+use crate::config::{Config, SavedIp, SiteRule, normalize_domain};
+use crate::supervisor::{AgentState, Status};
+
+/// The name under which browsers know the host.
+pub const HOST_NAME: &str = "argus.browser";
+/// The extension's id in Firefox. Chromium browsers derive theirs from the key in
+/// the extension's manifest.
+pub const FIREFOX_ID: &str = "browser@argus.local";
+/// Browsers send at most 4 GiB; Argus takes far less.
+const MAX_MESSAGE: u32 = 1 << 20;
+/// How long the host waits before it asks a missing Argus again.
+const RETRY: Duration = Duration::from_secs(2);
+
+/// What the extension knows about Argus.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Snapshot {
+    pub version: String,
+    pub status: StatusCode,
+    /// Why apps stand still, in the language of Argus.
+    pub reason: Option<String>,
+    pub route: Option<Route>,
+    pub exit: Option<Exit>,
+    /// Whether `exit` is checked and in use right now. Sites open only then.
+    pub exit_known: bool,
+    pub sites: Vec<Site>,
+    /// Exits a new rule may offer: the current one first, then those that rules name.
+    pub exits: Vec<Exit>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StatusCode {
+    Starting,
+    Protected,
+    Checking,
+    Blocked,
+    PathDown,
+    Locked,
+    Paused,
+    Failed,
+    Stopped,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Route {
+    Tunnel { name: String },
+    Proxy { name: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Exit {
+    pub ip: IpAddr,
+    /// ISO 3166-1 alpha-2 code, if known.
+    pub country: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Site {
+    pub domain: String,
+    pub subdomains: bool,
+    pub exits: Vec<Exit>,
+}
+
+impl From<&Status> for StatusCode {
+    fn from(status: &Status) -> Self {
+        match status {
+            Status::Starting => Self::Starting,
+            Status::Protected => Self::Protected,
+            Status::Checking => Self::Checking,
+            Status::Blocked(_) => Self::Blocked,
+            Status::PathDown(_) => Self::PathDown,
+            Status::Locked => Self::Locked,
+            Status::Paused => Self::Paused,
+            Status::Failed(_) => Self::Failed,
+            Status::Stopped => Self::Stopped,
+        }
+    }
+}
+
+impl From<&SavedIp> for Exit {
+    fn from(saved: &SavedIp) -> Self {
+        Self {
+            ip: saved.ip,
+            country: saved.country.clone(),
+        }
+    }
+}
+
+impl From<&SiteRule> for Site {
+    fn from(rule: &SiteRule) -> Self {
+        Self {
+            domain: rule.domain.clone(),
+            subdomains: rule.subdomains,
+            exits: rule.allowed_ips.iter().map(Exit::from).collect(),
+        }
+    }
+}
+
+/// What Argus tells its extension now.
+pub fn snapshot(state: &AgentState, config: Option<&Config>) -> Snapshot {
+    let exit = state.exit.as_ref().map(|exit| Exit {
+        ip: exit.ip,
+        country: Some(exit.country.clone()),
+    });
+    // Paused, the browser may not use the tunnel at all; stopped, nobody knows.
+    let exit_known = exit.is_some() && matches!(state.status, Status::Protected | Status::Locked);
+    let rules = config.map_or(&[][..], |config| &config.sites);
+    let saved = config
+        .into_iter()
+        .flat_map(|config| &config.apps)
+        .flat_map(|app| &app.allowed_ips)
+        .chain(rules.iter().flat_map(|rule| &rule.allowed_ips))
+        .map(Exit::from);
+    let mut exits: Vec<Exit> = Vec::new();
+    for candidate in exit.iter().cloned().chain(saved) {
+        match exits.iter_mut().find(|known| known.ip == candidate.ip) {
+            Some(known) if known.country.is_none() => known.country = candidate.country,
+            Some(_) => {}
+            None => exits.push(candidate),
+        }
+    }
+    Snapshot {
+        version: env!("CARGO_PKG_VERSION").into(),
+        status: StatusCode::from(&state.status),
+        reason: state.status.reason().map(Into::into),
+        route: state.path.as_ref().map(|path| match path {
+            SecurePath::Tunnel(tunnel) => Route::Tunnel {
+                name: tunnel.name.clone(),
+            },
+            SecurePath::Proxy(proxy) => Route::Proxy {
+                name: proxy.endpoint.to_string(),
+            },
+        }),
+        exit,
+        exit_known,
+        sites: rules.iter().map(Site::from).collect(),
+        exits,
+    }
+}
+
+/// A rule as the extension asks for it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NewSite {
+    pub domain: String,
+    pub subdomains: bool,
+    pub exits: Vec<Exit>,
+}
+
+impl NewSite {
+    /// The rule for the settings. A site needs at least one exit, or it would
+    /// never open.
+    pub fn to_rule(&self) -> Result<SiteRule, String> {
+        let domain = normalize_domain(&self.domain)?;
+        if self.exits.is_empty() {
+            return Err(t!("choose at least one exit at which the site opens").into());
+        }
+        let mut allowed_ips: Vec<SavedIp> = Vec::new();
+        for exit in &self.exits {
+            if !allowed_ips.iter().any(|saved| saved.ip == exit.ip) {
+                allowed_ips.push(SavedIp {
+                    ip: exit.ip,
+                    name: String::new(),
+                    country: exit.country.clone(),
+                });
+            }
+        }
+        Ok(SiteRule::new(domain, self.subdomains, allowed_ips))
+    }
+}
+
+/// Puts a rule into the settings, in place of an older one for the same domain.
+pub fn add_site(config: &mut Config, rule: SiteRule) {
+    match config
+        .sites
+        .iter_mut()
+        .find(|old| old.domain == rule.domain)
+    {
+        Some(old) => *old = rule,
+        None => config.sites.push(rule),
+    }
+}
+
+/// What the running Argus does for the pipe. Called on the pipe's threads.
+pub trait Desk: Send + Sync {
+    /// `None` until there is anything to tell.
+    fn snapshot(&self) -> Option<Snapshot>;
+    fn add_site(&self, site: NewSite) -> Result<(), String>;
+    /// A site that is no longer checked in one browser goes into the journal.
+    fn off_here(&self, domain: &str, browser: &str);
+}
+
+/// The first line a client of the pipe sends.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PipeRequest {
+    /// Every change of the [`Snapshot`], one per line, until the client goes.
+    Watch,
+    AddSite(NewSite),
+    OffHere {
+        domain: String,
+        browser: String,
+    },
+}
+
+/// The one line that answers a request other than [`PipeRequest::Watch`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PipeReply {
+    pub error: Option<String>,
+}
+
+/// One JSON object and a line break.
+pub fn line_of(value: &impl Serialize) -> String {
+    let mut line = serde_json::to_string(value).unwrap_or_default();
+    line.push('\n');
+    line
+}
+
+/// What the extension sends to the host.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum FromExtension {
+    AddSite {
+        id: u64,
+        site: NewSite,
+    },
+    OffHere {
+        domain: String,
+        browser: String,
+    },
+    /// Shows the window of Argus, or starts it.
+    OpenArgus,
+}
+
+/// What the host sends to the extension.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ToExtension {
+    State {
+        connected: bool,
+        agent: Option<Snapshot>,
+        problem: Option<Problem>,
+    },
+    Reply {
+        id: u64,
+        error: Option<String>,
+    },
+}
+
+/// Why the host cannot reach Argus.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Problem {
+    NotRunning,
+    /// Something else listens under the name of Argus.
+    Untrusted,
+    Failed(String),
+}
+
+/// Whether a browser started this program as the host of the extension. Chromium
+/// passes the extension's origin, Firefox the manifest and the extension's id.
+pub fn is_host_call(args: &[String]) -> bool {
+    args.iter()
+        .any(|arg| arg.starts_with("chrome-extension://") || arg == FIREFOX_ID)
+}
+
+/// Reads one message in the framing of native messaging. `None` once the browser
+/// has closed the connection.
+pub fn read_message(input: &mut impl Read) -> io::Result<Option<Vec<u8>>> {
+    let mut length = [0; 4];
+    match input.read_exact(&mut length) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
+        Err(e) => return Err(e),
+    }
+    let length = u32::from_ne_bytes(length);
+    if length > MAX_MESSAGE {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "the message is too long",
+        ));
+    }
+    let mut message = vec![0; length as usize];
+    input.read_exact(&mut message)?;
+    Ok(Some(message))
+}
+
+pub fn write_message(output: &mut impl Write, message: &ToExtension) -> io::Result<()> {
+    let json = serde_json::to_vec(message).map_err(io::Error::other)?;
+    let length = u32::try_from(json.len()).map_err(io::Error::other)?;
+    output.write_all(&length.to_ne_bytes())?;
+    output.write_all(&json)?;
+    output.flush()
+}
+
+/// A connection to the pipe of the running Argus.
+pub trait Duplex: Read + Write + Send {}
+impl<T: Read + Write + Send> Duplex for T {}
+
+/// What the host needs of the system.
+pub trait HostSystem: Send + Sync + 'static {
+    fn connect(&self) -> Result<Box<dyn Duplex>, Problem>;
+    fn open_argus(&self);
+}
+
+/// The host: forwards messages until the browser closes the connection.
+pub fn run_host<W: Write + Send + 'static>(
+    mut input: impl Read,
+    output: W,
+    system: Arc<dyn HostSystem>,
+) -> io::Result<()> {
+    let output = Arc::new(Mutex::new(output));
+    let done = Arc::new(AtomicBool::new(false));
+    {
+        let (output, system, done) = (output.clone(), system.clone(), done.clone());
+        std::thread::spawn(move || watch(&*system, &output, &done));
+    }
+    let result = (|| {
+        while let Some(message) = read_message(&mut input)? {
+            let Ok(message) = serde_json::from_slice::<FromExtension>(&message) else {
+                continue;
+            };
+            match message {
+                FromExtension::AddSite { id, site } => {
+                    let error = ask(&*system, &PipeRequest::AddSite(site)).err();
+                    send(&output, &ToExtension::Reply { id, error })?;
+                }
+                FromExtension::OffHere { domain, browser } => {
+                    let _ = ask(&*system, &PipeRequest::OffHere { domain, browser });
+                }
+                FromExtension::OpenArgus => system.open_argus(),
+            }
+        }
+        Ok(())
+    })();
+    done.store(true, Ordering::Relaxed);
+    result
+}
+
+fn send<W: Write>(output: &Mutex<W>, message: &ToExtension) -> io::Result<()> {
+    let mut output = output.lock().unwrap_or_else(PoisonError::into_inner);
+    write_message(&mut *output, message)
+}
+
+/// One request, one answer.
+fn ask(system: &dyn HostSystem, request: &PipeRequest) -> Result<(), String> {
+    let mut pipe = system.connect().map_err(|problem| match problem {
+        Problem::NotRunning => t!("Argus is not running").to_owned(),
+        Problem::Untrusted => t!("the program answering in the name of Argus is not Argus").into(),
+        Problem::Failed(text) => text,
+    })?;
+    pipe.write_all(line_of(request).as_bytes())
+        .map_err(|e| e.to_string())?;
+    let mut line = String::new();
+    BufReader::new(pipe)
+        .read_line(&mut line)
+        .map_err(|e| e.to_string())?;
+    let reply: PipeReply = serde_json::from_str(&line)
+        .map_err(|_| t!("Argus closed the connection before it answered").to_owned())?;
+    reply.error.map_or(Ok(()), Err)
+}
+
+/// Passes every change of the state on, and says when Argus cannot be reached.
+fn watch<W: Write>(system: &dyn HostSystem, output: &Mutex<W>, done: &AtomicBool) {
+    let mut last = None;
+    let mut tell = |message: ToExtension| {
+        if last.as_ref() == Some(&message) {
+            return true;
+        }
+        let sent = send(output, &message).is_ok();
+        last = Some(message);
+        sent
+    };
+    while !done.load(Ordering::Relaxed) {
+        let problem = match system.connect() {
+            Ok(mut pipe) => {
+                if pipe
+                    .write_all(line_of(&PipeRequest::Watch).as_bytes())
+                    .is_ok()
+                {
+                    for line in BufReader::new(pipe).lines() {
+                        let Ok(line) = line else { break };
+                        let Ok(snapshot) = serde_json::from_str::<Snapshot>(&line) else {
+                            continue;
+                        };
+                        let state = ToExtension::State {
+                            connected: true,
+                            agent: Some(snapshot),
+                            problem: None,
+                        };
+                        if !tell(state) {
+                            return;
+                        }
+                    }
+                }
+                // Argus has quit or is being updated.
+                Problem::NotRunning
+            }
+            Err(problem) => problem,
+        };
+        let state = ToExtension::State {
+            connected: false,
+            agent: None,
+            problem: Some(problem),
+        };
+        if !tell(state) {
+            return;
+        }
+        std::thread::sleep(RETRY);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Cursor;
+    use std::sync::mpsc;
+
+    use super::*;
+    use crate::backend::TunnelInterface;
+    use crate::config::Config;
+    use crate::geo_sync::ExitLocation;
+
+    fn config() -> Config {
+        Config::parse(
+            r#"
+            [tunnel]
+            interface = "wg0"
+            [[app]]
+            name = "App"
+            path = 'C:\App\app.exe'
+            exit_rule = "ips"
+            allowed_ips = [{ ip = "198.51.100.24", country = "DE" }]
+            [[site]]
+            domain = "github.com"
+            allowed_ips = [{ ip = "203.0.113.7", country = "NL" }]
+            [[site]]
+            domain = "app.slack.com"
+            subdomains = false
+            allowed_ips = [{ ip = "198.51.100.24" }]
+            "#,
+        )
+        .unwrap()
+    }
+
+    fn protected() -> AgentState {
+        AgentState {
+            status: Status::Protected,
+            path: Some(SecurePath::Tunnel(TunnelInterface {
+                name: "wg0".into(),
+                id: 7,
+            })),
+            exit: Some(ExitLocation {
+                ip: "203.0.113.7".parse().unwrap(),
+                country: "NL".into(),
+                timezone: Some("Europe/Amsterdam".into()),
+            }),
+            ..AgentState::stopped()
+        }
+    }
+
+    #[test]
+    fn the_snapshot_names_the_exit_and_the_sites() {
+        let snapshot = snapshot(&protected(), Some(&config()));
+        assert_eq!(snapshot.status, StatusCode::Protected);
+        assert!(snapshot.exit_known);
+        assert_eq!(snapshot.route, Some(Route::Tunnel { name: "wg0".into() }));
+        let domains: Vec<_> = snapshot.sites.iter().map(|s| s.domain.as_str()).collect();
+        assert_eq!(domains, ["github.com", "app.slack.com"]);
+        assert!(!snapshot.sites[1].subdomains);
+        let exits: Vec<_> = snapshot
+            .exits
+            .iter()
+            .map(|e| (e.ip.to_string(), e.country.clone()))
+            .collect();
+        assert_eq!(
+            exits,
+            [
+                ("203.0.113.7".to_owned(), Some("NL".to_owned())),
+                ("198.51.100.24".to_owned(), Some("DE".to_owned())),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_exit_counts_only_while_it_is_in_use() {
+        for status in [
+            Status::Paused,
+            Status::Checking,
+            Status::PathDown("gone".into()),
+            Status::Stopped,
+        ] {
+            let state = AgentState {
+                status,
+                ..protected()
+            };
+            assert!(!snapshot(&state, None).exit_known, "{:?}", state.status);
+        }
+        let locked = AgentState {
+            status: Status::Locked,
+            ..protected()
+        };
+        assert!(snapshot(&locked, None).exit_known);
+    }
+
+    #[test]
+    fn a_new_rule_needs_a_domain_and_an_exit() {
+        let exit = Exit {
+            ip: "203.0.113.7".parse().unwrap(),
+            country: Some("NL".into()),
+        };
+        let site = NewSite {
+            domain: "https://App.Slack.com/client".into(),
+            subdomains: true,
+            exits: vec![exit.clone(), exit.clone()],
+        };
+        let rule = site.to_rule().unwrap();
+        assert_eq!(rule.domain, "app.slack.com");
+        assert_eq!(rule.allowed_ips.len(), 1);
+        let none = NewSite {
+            exits: Vec::new(),
+            ..site.clone()
+        };
+        assert!(none.to_rule().is_err());
+        let bad = NewSite {
+            domain: "not a site".into(),
+            ..site
+        };
+        assert!(bad.to_rule().is_err());
+    }
+
+    #[test]
+    fn a_rule_for_a_known_domain_replaces_the_old_one() {
+        let mut config = config();
+        add_site(
+            &mut config,
+            SiteRule::new("github.com".into(), false, Vec::new()),
+        );
+        add_site(
+            &mut config,
+            SiteRule::new("figma.com".into(), true, Vec::new()),
+        );
+        let domains: Vec<_> = config.sites.iter().map(|s| s.domain.as_str()).collect();
+        assert_eq!(domains, ["github.com", "app.slack.com", "figma.com"]);
+        assert!(!config.sites[0].subdomains);
+    }
+
+    #[test]
+    fn browsers_are_recognized_by_their_arguments() {
+        let args = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(is_host_call(&args(&[
+            "chrome-extension://abcdefghijklmnopabcdefghijklmnop/",
+            "--parent-window=0"
+        ])));
+        assert!(is_host_call(&args(&[
+            r"C:\ProgramData\argus\browser\firefox.json",
+            FIREFOX_ID
+        ])));
+        assert!(!is_host_call(&args(&[])));
+        assert!(!is_host_call(&args(&["--hidden", r"C:\argus\config.toml"])));
+    }
+
+    #[test]
+    fn messages_keep_their_framing() {
+        let mut buffer = Vec::new();
+        let message = ToExtension::Reply {
+            id: 3,
+            error: Some("no".into()),
+        };
+        write_message(&mut buffer, &message).unwrap();
+        let length = u32::from_ne_bytes(buffer[..4].try_into().unwrap()) as usize;
+        assert_eq!(length, buffer.len() - 4);
+        let mut input = Cursor::new(buffer);
+        let read = read_message(&mut input).unwrap().unwrap();
+        assert_eq!(
+            String::from_utf8(read).unwrap(),
+            r#"{"type":"reply","id":3,"error":"no"}"#
+        );
+        assert!(read_message(&mut input).unwrap().is_none());
+
+        let mut too_long = Cursor::new((MAX_MESSAGE + 1).to_ne_bytes().to_vec());
+        assert!(read_message(&mut too_long).is_err());
+    }
+
+    /// Answers a watch with one state, and every other request with success.
+    struct Scripted {
+        snapshot: Snapshot,
+        requests: Mutex<mpsc::Sender<String>>,
+    }
+
+    struct Call {
+        snapshot: Snapshot,
+        reply: Cursor<Vec<u8>>,
+        requests: mpsc::Sender<String>,
+        written: Vec<u8>,
+    }
+
+    impl Read for Call {
+        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            self.reply.read(buffer)
+        }
+    }
+
+    impl Write for Call {
+        fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+            self.written.extend_from_slice(buffer);
+            if self.written.ends_with(b"\n") {
+                let line = String::from_utf8_lossy(&self.written).into_owned();
+                let reply = if line == "\"watch\"\n" {
+                    line_of(&self.snapshot)
+                } else {
+                    line_of(&PipeReply { error: None })
+                };
+                self.reply = Cursor::new(reply.into_bytes());
+                let _ = self.requests.send(line);
+                self.written.clear();
+            }
+            Ok(buffer.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl HostSystem for Scripted {
+        fn connect(&self) -> Result<Box<dyn Duplex>, Problem> {
+            Ok(Box::new(Call {
+                snapshot: self.snapshot.clone(),
+                reply: Cursor::new(Vec::new()),
+                requests: self.requests.lock().unwrap().clone(),
+                written: Vec::new(),
+            }))
+        }
+        fn open_argus(&self) {}
+    }
+
+    #[test]
+    fn the_host_passes_state_and_requests_on() {
+        let (requests, asked) = mpsc::channel();
+        let system = Arc::new(Scripted {
+            snapshot: snapshot(&protected(), Some(&config())),
+            requests: Mutex::new(requests),
+        });
+        let add = r#"{"type":"add_site","id":9,"site":{"domain":"figma.com","subdomains":true,"exits":[{"ip":"198.51.100.24","country":"DE"}]}}"#;
+        let mut input = (add.len() as u32).to_ne_bytes().to_vec();
+        input.extend_from_slice(add.as_bytes());
+
+        let output = Output::default();
+        run_host(Cursor::new(input), output.clone(), system).unwrap();
+        let reply = r#"{"type":"reply","id":9,"error":null}"#.to_owned();
+        let messages = output.wait_for(|messages| {
+            messages.contains(&reply) && messages.iter().any(|m| m.contains(r#""connected":true"#))
+        });
+        assert!(messages.iter().any(|m| m.contains(r#""exit_known":true"#)));
+
+        let asked: Vec<String> = asked.try_iter().collect();
+        assert!(asked.contains(&"\"watch\"\n".to_owned()));
+        assert!(
+            asked
+                .iter()
+                .any(|line| line.starts_with(r#"{"add_site":{"domain":"figma.com""#)),
+            "{asked:?}"
+        );
+    }
+
+    #[derive(Clone, Default)]
+    struct Output(Arc<Mutex<Vec<u8>>>);
+
+    impl Output {
+        /// The watch writes on a thread of its own.
+        fn wait_for(&self, done: impl Fn(&[String]) -> bool) -> Vec<String> {
+            for _ in 0..100 {
+                let bytes = self.0.lock().unwrap().clone();
+                let mut input = Cursor::new(bytes);
+                let mut messages = Vec::new();
+                while let Some(message) = read_message(&mut input).unwrap() {
+                    messages.push(String::from_utf8(message).unwrap());
+                }
+                if done(&messages) {
+                    return messages;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            panic!("the host did not write what was expected");
+        }
+    }
+
+    impl Write for Output {
+        fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buffer);
+            Ok(buffer.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+}

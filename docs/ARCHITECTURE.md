@@ -36,7 +36,9 @@ src/
   config/package.rs           Microsoft Store apps: AUMID, folder of the current version
   config/versioned.rs         programs whose folder changes with every version
   config/save.rs              saving without losing comments
+  config/site.rs              rules for sites, which the browser extension enforces
   backend.rs                  SecurityBackend trait, secure_launch()
+  browser.rs                  the browser extension: what it learns, the native messaging host
   console.rs                  from a terminal command to the program it really runs
   supervisor.rs               the state machine below
   verify.rs                   exit check against [verification]
@@ -67,6 +69,8 @@ src/
   windows_backend/usage.rs        bytes per program, from the network events of Windows
   windows_backend/console.rs      copies of interpreters, commands, the system PATH
   windows_backend/console_pipe.rs the command in a terminal asks the running Argus
+  windows_backend/pipe.rs         named pipes of the running Argus, and how clients trust them
+  windows_backend/browser_pipe.rs the browser extension asks the running Argus
   gui.rs                      window, tabs and the app's life cycle
   gui/controller.rs           owns the supervisor and the config file
   gui/head.rs                 the head of Argus: which eyes are open, and the light around it
@@ -79,6 +83,7 @@ src/
   gui/setup.rs                the window for installing, updating and removing
   gui/updates.rs              the daily check for a newer version, and its installation
   gui/tips.rs                 cards that tell what Argus can do, and where
+  gui/browser.rs              the state for the browser extension, and the rules it adds
   gui/fonts.rs                Geologica and Golos Text, built in
   gui/related.rs              the other executables of an app: services, workers, updaters
   gui/draft.rs                connection settings while they are being edited
@@ -100,6 +105,7 @@ src/
   gui/menu.rs, gui/menu/      the window that is the menu of the tray icon on Windows
   main.rs, bin/argus-gui.rs   entry points
 build.rs                      icon and version of the programs
+extension/                    the browser extension, Manifest V3 for Chromium and Firefox
 planned:
   linux_backend.rs            nftables, cgroup v2, rtnetlink
   macos_backend.rs            pf anchor, SCDynamicStore
@@ -534,6 +540,40 @@ resolver (off by default), LLMNR or mDNS.
 **Process monitoring is not pre-launch.** ETW, WMI and the Linux proc connector
 report a process after it has started. On Windows this causes no leak, because the
 filters match the path before the app ever runs.
+
+## Browser extension
+
+The extension in `extension/` opens a site only at the exits its rule allows. The
+rules are `[[site]]` in `config.toml`: a domain, whether its subdomains count, and
+`allowed_ips`. The exit comes from Argus, so the browser must go through the same
+tunnel or proxy; nothing checks that yet.
+
+**The link.** A browser starts Argus.exe as a native messaging host: Chromium passes the
+extension's origin, Firefox the manifest and the extension's id, and
+`run_if_browser_host` recognizes either before the dashboard starts. That copy runs
+without administrator rights and only passes messages, in the browser's framing, to the
+pipe `\\.\pipe\argus-browser` of the running Argus and back. The pipe works like the
+one of console programs (`windows_backend/pipe.rs`): it belongs to the administrators,
+the host checks that, and Argus answers only Argus.exe itself, run by the user of the
+desktop. `extension/register-host.ps1` names the host in the registry of the user.
+
+**What crosses it.** The host sends `watch` and gets a `Snapshot` on every change, and
+the same one again every 10 seconds so that a gone host is noticed: the status, the
+route, the exit, whether the exit is checked and in use (only in `Protected` and
+`Locked`), the rules, and the exits a new rule may offer. A request can only add a rule,
+which closes a site and opens nothing, or put into the journal that a rule was switched
+off in one browser. A new rule goes to the dashboard, which saves it like any other
+change; the dashboard publishes the snapshot on every turn, also while its window is
+hidden. The pipe needs administrator rights, so without them, and in previews, there is
+none.
+
+**In the browser.** `declarativeNetRequest` closes a site: its pages are redirected to
+`blocked.html` with the address after `#`, and everything else is blocked. The rules
+are dynamic, so they outlast a restart of the browser; until the host answers again,
+the background counts Argus as unreachable and the sites as closed. A site is closed at
+a wrong exit, while the exit is not known, and while Argus cannot be reached. Tabs that
+are already open on it are moved to the same page. Switching a rule off in one browser,
+or the whole extension, is kept in that browser's storage.
 
 ## Console programs
 

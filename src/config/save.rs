@@ -8,7 +8,8 @@ use toml_edit::{Array, ArrayOfTables, DocumentMut, InlineTable, Item, Table, Val
 
 use super::{
     Config, ConfigError, ConsoleApp, DesktopConfig, ExitRule, GeoSyncConfig, Home, OnAgentExit,
-    OnWrongExit, ProtectedApp, RawPolicy, SavedIp, SecureRoute, TunnelSelector, default_interval,
+    OnWrongExit, ProtectedApp, RawPolicy, SavedIp, SecureRoute, SiteRule, TunnelSelector,
+    default_interval,
 };
 
 impl Config {
@@ -53,6 +54,7 @@ impl Config {
         self.write_desktop(&mut document);
         self.write_apps(&mut document);
         self.write_firewall(&mut document);
+        self.write_sites(&mut document);
 
         let text = document.to_string();
         if Self::parse(&text)? != *self {
@@ -249,6 +251,32 @@ impl Config {
             document.insert("firewall", Item::ArrayOfTables(tables));
         }
     }
+
+    fn write_sites(&self, document: &mut DocumentMut) {
+        let mut old: Vec<Table> = match document.remove("site") {
+            Some(Item::ArrayOfTables(tables)) => tables.into_iter().collect(),
+            _ => Vec::new(),
+        };
+        let mut tables = ArrayOfTables::new();
+        for site in &self.sites {
+            let is_this =
+                |table: &Table| table.get("domain").and_then(Item::as_str) == Some(&site.domain);
+            let index = old.iter().position(is_this);
+            let mut table = index.map_or_else(Table::new, |index| old.remove(index));
+            write_site(site, &mut table);
+            tables.push(table);
+        }
+        if !tables.is_empty() {
+            document.insert("site", Item::ArrayOfTables(tables));
+        }
+    }
+}
+
+fn write_site(site: &SiteRule, table: &mut Table) {
+    set(table, "domain", Some(site.domain.as_str().into()));
+    set_unless_default(table, "subdomains", site.subdomains.into(), site.subdomains);
+    let ips: Array = site.allowed_ips.iter().map(saved_ip).collect();
+    set(table, "allowed_ips", Some(ips.into()));
 }
 
 fn write_app(app: &ProtectedApp, table: &mut Table) {
@@ -513,12 +541,28 @@ mod tests {
             in_terminal: false,
         });
         config.apps.insert(1, console);
+        config.sites = vec![
+            SiteRule::new(
+                "github.com".into(),
+                true,
+                vec![SavedIp {
+                    ip: "203.0.113.7".parse().unwrap(),
+                    name: String::new(),
+                    country: Some("NL".into()),
+                }],
+            ),
+            SiteRule::new("app.slack.com".into(), false, Vec::new()),
+        ];
         // `merge_into` itself verifies that the result reads back unchanged.
         let changed = config.merge_into(&example).unwrap();
         assert!(changed.starts_with("# Everything is local"), "{changed}");
         assert!(changed.contains("package = \"Vendor.App_8wekyb3d8bbwe!App\""));
         assert!(
             changed.contains("[app.console]\ncommand = \"gemini\""),
+            "{changed}"
+        );
+        assert!(
+            changed.contains("[[site]]\ndomain = \"app.slack.com\"\nsubdomains = false"),
             "{changed}"
         );
         let restored = original.merge_into(&changed).unwrap();
@@ -529,6 +573,7 @@ mod tests {
                 .lines()
                 .any(|line| line.starts_with("[app.console]"))
         );
+        assert!(!restored.lines().any(|line| line.starts_with("[[site]]")));
     }
 
     #[test]

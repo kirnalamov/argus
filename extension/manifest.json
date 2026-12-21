@@ -1,0 +1,42 @@
+{
+  "manifest_version": 3,
+  "name": "__MSG_name__",
+  "description": "__MSG_description__",
+  "version": "0.1.0",
+  "default_locale": "en",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAvhZ29ZWfbEKPBAApWdUq1E+yeFmGffRG6cdnGFBDxd2AcqgSuxNccW+bnsYcapYMCYZ8FEhN7slQqoTNY2iQPDKxUXFWfGceHSYh87wkcovBi7FEQMhYMKGS59mXGCtiVivYSp2c15OXvYdq0vMmJot69RcJ+9eLPz/KBVPiCcvH3BLV08Mh49bZsG9P31MK5h5qazDyZu5g+MYLmMm+pgeteoP/XCaClKRFOi/MmcJTkRdXr7tJHpUO1LJVTDXLgCh5CDDZpZ/Z9K8RfaO2oWLmesu+/lr2vzhqICdA5AkLB9A+k37rCEilOOuz9jDVEHOEX0wGDkxU1g3rBsCQLwIDAQAB",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "browser@argus.local",
+      "strict_min_version": "128.0",
+      "data_collection_permissions": { "required": ["none"] }
+    }
+  },
+  "minimum_chrome_version": "121",
+  "icons": {
+    "16": "images/icon16.png",
+    "32": "images/icon32.png",
+    "48": "images/icon48.png",
+    "128": "images/icon128.png"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Argus",
+    "default_icon": {
+      "16": "images/icon16.png",
+      "32": "images/icon32.png"
+    }
+  },
+  "background": {
+    "service_worker": "background.js",
+    "scripts": ["common.js", "background.js"]
+  },
+  "permissions": ["nativeMessaging", "declarativeNetRequest", "storage", "tabs", "alarms"],
+  "host_permissions": ["<all_urls>"],
+  "web_accessible_resources": [
+    {
+      "resources": ["blocked.html"],
+      "matches": ["<all_urls>"]
+    }
+  ]
+}

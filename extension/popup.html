@@ -1,0 +1,109 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Argus</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<main class="popup" id="main-view">
+  <header class="top">
+    <img src="images/eye.png" alt="">
+    <h1>Argus</h1>
+    <button type="button" class="icon-button push" id="open-argus" data-i18n-label="openArgus">
+      <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3h4v4"/><path d="M13 3 7.5 8.5"/><path d="M11 9.5V13H3V5h3.5"/></svg>
+    </button>
+  </header>
+
+  <section class="power" data-i18n-region="extension">
+    <button type="button" class="power-button" id="power" aria-pressed="true">
+      <span class="glow" aria-hidden="true"></span>
+      <span class="ring" aria-hidden="true"></span>
+      <span class="face" aria-hidden="true">
+        <svg width="28" height="28" viewBox="0 0 30 30" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M9.84 9.13A9 9 0 1 0 20.16 9.13"/><path d="M15 4.5V14"/></svg>
+      </span>
+    </button>
+    <div class="power-text">
+      <h2 id="power-title"></h2>
+      <span class="power-exit with-flag numbers" id="power-exit"></span>
+      <span class="power-note" id="power-note"></span>
+    </div>
+  </section>
+
+  <section class="panel" id="no-argus" hidden>
+    <p id="no-argus-text"></p>
+    <code id="no-argus-code" hidden></code>
+    <button type="button" class="main-button" id="no-argus-button"></button>
+  </section>
+
+  <section class="section" id="this-site" hidden>
+    <h2 class="caps" data-i18n="thisSite"></h2>
+    <div id="site-card"></div>
+  </section>
+
+  <section class="section grow" id="rules-section">
+    <div class="list-head">
+      <h2 class="caps" id="rules-title"></h2>
+      <button type="button" class="small-button" id="add-button">
+        <svg aria-hidden="true" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6 1.5v9M1.5 6h9"/></svg>
+        <span data-i18n="addSite"></span>
+      </button>
+    </div>
+    <div class="list" id="rules"></div>
+    <p class="empty" id="no-rules" data-i18n="noRules" hidden></p>
+    <p class="note" id="rules-note"></p>
+  </section>
+</main>
+
+<main class="popup" id="add-view" hidden>
+  <header class="form-head">
+    <button type="button" class="icon-button" id="back" data-i18n-label="back">
+      <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10 3 5 8l5 5"/></svg>
+    </button>
+    <h1 data-i18n="newRule"></h1>
+  </header>
+  <form class="form" id="add-form" novalidate>
+    <div class="field">
+      <label for="site" class="caps" data-i18n="site"></label>
+      <input id="site" class="text-input" type="text" spellcheck="false" autocomplete="off" placeholder="github.com">
+    </div>
+    <fieldset>
+      <legend class="caps" data-i18n="whichAddresses"></legend>
+      <div class="choices">
+        <label class="choice">
+          <input type="radio" name="scope" value="all" checked>
+          <span class="choice-text"><span class="choice-name" id="scope-all"></span><span class="muted" id="scope-all-detail"></span></span>
+        </label>
+        <label class="choice">
+          <input type="radio" name="scope" value="one">
+          <span class="choice-text"><span class="choice-name" id="scope-one"></span><span class="muted" data-i18n="scopeOneDetail"></span></span>
+        </label>
+      </div>
+    </fieldset>
+    <fieldset>
+      <legend class="caps" data-i18n="allowedExits"></legend>
+      <div class="choices" id="exits">
+        <div class="add-ip" id="add-ip" hidden>
+          <input class="text-input small numbers" id="new-ip" type="text" spellcheck="false" placeholder="203.0.113.7">
+          <button type="button" class="small-button" id="new-ip-add" data-i18n="add"></button>
+        </div>
+        <button type="button" class="choice center link" id="other-ip">
+          <svg aria-hidden="true" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6 1.5v9M1.5 6h9"/></svg>
+          <span data-i18n="otherAddress"></span>
+        </button>
+      </div>
+    </fieldset>
+    <p class="error" id="add-error" role="alert" hidden></p>
+    <div class="actions">
+      <button type="submit" class="main-button" id="add-submit" data-i18n="add"></button>
+      <button type="button" class="plain-button" id="cancel" data-i18n="cancel"></button>
+    </div>
+  </form>
+</main>
+
+<script src="common.js"></script>
+<script src="demo.js"></script>
+<script src="popup.js"></script>
+</body>
+</html>

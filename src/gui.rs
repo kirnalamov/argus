@@ -2,6 +2,7 @@
 //! commands, so protection does not depend on the window being open.
 
 mod autostart;
+mod browser;
 #[cfg(windows)]
 mod canvas;
 mod catalog;
@@ -39,6 +40,7 @@ use std::time::{Duration, Instant};
 use eframe::egui::{self, ViewportCommand};
 
 use autostart::AutostartUi;
+use browser::{Ask, Browsers};
 
 use crate::backend::SecurityBackend;
 use crate::config::{Config, DesktopConfig, FirewallApp};
@@ -226,6 +228,9 @@ struct Dashboard {
     desktop: Option<Desktop>,
     /// What the user does with the clock and the notices.
     told: Option<Receiver<Told>>,
+    /// The link to the browser extension. `None` without administrator rights,
+    /// which the pipe needs, and in previews.
+    browsers: Option<Browsers>,
     desktop_ui: views::DesktopUi,
     screenshot: Option<OnScreenshot>,
     /// In the preview, when to take a picture by itself.
@@ -378,6 +383,11 @@ impl Dashboard {
             dashboard.tips = Tips::new(file);
         }
         dashboard.traffic = Traffic::start(controller.file(), controller.watcher());
+        if controller.is_administrator() && !mode.preview {
+            let browsers = Browsers::new(wake.clone());
+            browsers.serve();
+            dashboard.browsers = Some(browsers);
+        }
         #[cfg(windows)]
         if let Some(calls) = mode.calls {
             let (tell, wake) = (tell.clone(), wake.clone());
@@ -416,6 +426,7 @@ impl Dashboard {
             traffic: Traffic::default(),
             desktop: None,
             told: None,
+            browsers: None,
             desktop_ui: views::DesktopUi::default(),
             screenshot: None,
             shoot_at: None,
@@ -543,6 +554,44 @@ impl Dashboard {
                 self.commit(Config { desktop, ..config });
             }
             self.update_desktop();
+        }
+    }
+
+    /// Tells the browser extension what is new and carries out what it asked for.
+    fn answer_browsers(&mut self, state: &AgentState) {
+        let Some(browsers) = &self.browsers else {
+            return;
+        };
+        let asks = browsers.asks();
+        for ask in asks {
+            match ask {
+                Ask::AddSite(site, reply) => {
+                    let _ = reply.send(self.add_site(&site));
+                }
+            }
+        }
+        if let Some(browsers) = &self.browsers {
+            browsers.publish(state, self.controller.config());
+        }
+    }
+
+    fn add_site(&mut self, site: &crate::browser::NewSite) -> Result<(), String> {
+        let rule = site.to_rule()?;
+        let Some(mut config) = self.controller.config().cloned() else {
+            return Err(t!("Argus has no settings yet. Open Argus and set it up first").into());
+        };
+        let domain = rule.domain.clone();
+        crate::browser::add_site(&mut config, rule);
+        self.commit(config);
+        match &self.error {
+            Some(error) => Err(error.clone()),
+            None => {
+                log::info!(
+                    "{}",
+                    tf!("the browser extension added a rule for {domain}", domain)
+                );
+                Ok(())
+            }
         }
     }
 
@@ -768,6 +817,7 @@ impl eframe::App for Dashboard {
         let state = self.controller.state();
         self.listen_to_desktop(ctx, &state);
         self.keep_track(&state);
+        self.answer_browsers(&state);
         if self.tray.is_some() {
             let content = self.tray_content(&state);
             if let Some(tray) = &mut self.tray {

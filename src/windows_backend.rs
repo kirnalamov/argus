@@ -1,6 +1,7 @@
 //! Windows enforcement backend.
 
 mod autostart;
+mod browser_pipe;
 mod clock;
 pub mod console;
 mod console_pipe;
@@ -11,6 +12,7 @@ mod instance;
 mod listener;
 mod network;
 mod package;
+mod pipe;
 mod process;
 mod setup;
 mod termination;
@@ -19,6 +21,7 @@ mod usage;
 mod wfp;
 
 pub use autostart::{Autostart, HIDDEN, autostart, com, disable_autostart, enable_autostart};
+pub use browser_pipe::{run_if_browser_host, serve as serve_browsers};
 pub use clock::clock_in;
 pub use console_pipe::{
     run_if_command, serve as serve_console, stop_serving as stop_serving_console,

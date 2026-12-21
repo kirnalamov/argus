@@ -1,0 +1,281 @@
+{
+  "lang": {
+    "message": "ru"
+  },
+  "name": {
+    "message": "Argus"
+  },
+  "description": {
+    "message": "Открывает выбранные сайты только при разрешённых выходах и закрывает при любом другом. Работает вместе с программой Argus для Windows."
+  },
+  "openArgus": {
+    "message": "Открыть Argus"
+  },
+  "startArgus": {
+    "message": "Запустить Argus"
+  },
+  "extension": {
+    "message": "Расширение"
+  },
+  "turnOff": {
+    "message": "Выключить расширение в этом браузере"
+  },
+  "turnOn": {
+    "message": "Включить расширение в этом браузере"
+  },
+  "extensionOn": {
+    "message": "Расширение включено"
+  },
+  "extensionOff": {
+    "message": "Расширение выключено"
+  },
+  "extensionOffNote": {
+    "message": "Сайты открываются при любом выходе. Защита Argus в Windows работает как раньше"
+  },
+  "noArgus": {
+    "message": "Нет связи с Argus"
+  },
+  "noArgusNote": {
+    "message": "Расширение включено, но не знает выход"
+  },
+  "noArgusText": {
+    "message": "Без Argus расширение не знает, через какой выход вы в сети. Поэтому сайты с правилами закрыты, а остальные открываются как обычно."
+  },
+  "connecting": {
+    "message": "Соединяюсь с Argus…"
+  },
+  "hostMissing": {
+    "message": "Браузер не может запустить Argus для расширения. Зарегистрируйте Argus в браузере, как написано в README расширения, и попробуйте снова. А пока сайты с правилами закрыты."
+  },
+  "tryAgain": {
+    "message": "Попробовать снова"
+  },
+  "untrusted": {
+    "message": "От имени Argus отвечает другая программа, поэтому расширение ей не верит. Сайты с правилами закрыты."
+  },
+  "routeTunnel": {
+    "message": "туннель $1"
+  },
+  "routeProxy": {
+    "message": "прокси $1"
+  },
+  "holdNoArgus": {
+    "message": "Нет связи с Argus"
+  },
+  "holdStarting": {
+    "message": "Argus запускается"
+  },
+  "holdChecking": {
+    "message": "Argus проверяет выход"
+  },
+  "holdBlocked": {
+    "message": "Argus не подтвердил выход"
+  },
+  "holdPathDown": {
+    "message": "Туннель пропал. Сайты с правилами ждут его"
+  },
+  "holdPaused": {
+    "message": "Argus на паузе, поэтому выход не проверяется"
+  },
+  "holdFailed": {
+    "message": "У Argus ошибка, выход не проверяется"
+  },
+  "holdStopped": {
+    "message": "Argus не защищает, поэтому выход не проверяется"
+  },
+  "thisSite": {
+    "message": "Этот сайт"
+  },
+  "noRuleHere": {
+    "message": "Правила нет: открывается при любом выходе"
+  },
+  "addRule": {
+    "message": "Добавить правило"
+  },
+  "needsExit": {
+    "message": "Нужен выход $1"
+  },
+  "andMore": {
+    "message": "и ещё $1"
+  },
+  "noExits": {
+    "message": "Ни одного выхода"
+  },
+  "siteOpen": {
+    "message": "Выход подходит, сайт открыт"
+  },
+  "siteWrong": {
+    "message": "Сайт закрыт: выход сейчас другой"
+  },
+  "siteChecking": {
+    "message": "Сайт ждёт, пока Argus проверит выход"
+  },
+  "siteNoArgus": {
+    "message": "Сайт закрыт: нет связи с Argus"
+  },
+  "siteOffHere": {
+    "message": "Не проверяется в этом браузере"
+  },
+  "siteFree": {
+    "message": "Расширение выключено: открывается при любом выходе"
+  },
+  "switchExit": {
+    "message": "Переключите выход в клиенте туннеля на $1. Сайт откроется сам, как только Argus его проверит."
+  },
+  "ruleFor": {
+    "message": "Правило для $1"
+  },
+  "rules": {
+    "message": "Правила"
+  },
+  "rulesCount": {
+    "message": "Правила · включено $1 из $2"
+  },
+  "addSite": {
+    "message": "Добавить сайт"
+  },
+  "addNeedsArgus": {
+    "message": "Правила хранит Argus, поэтому он должен быть запущен"
+  },
+  "noRules": {
+    "message": "Правил пока нет. Откройте сайт и добавьте его: он будет открываться только при выбранных выходах."
+  },
+  "offHereNote": {
+    "message": "Выключенное здесь действует только в этом браузере."
+  },
+  "rulesFromLastContact": {
+    "message": "Правила — из последней связи с Argus. Пока он не ответит, эти сайты закрыты."
+  },
+  "fits": {
+    "message": "подходит"
+  },
+  "closed": {
+    "message": "закрыт"
+  },
+  "waits": {
+    "message": "ждёт проверки"
+  },
+  "offHere": {
+    "message": "выключено здесь"
+  },
+  "back": {
+    "message": "Назад"
+  },
+  "newRule": {
+    "message": "Новое правило"
+  },
+  "site": {
+    "message": "Сайт"
+  },
+  "whichAddresses": {
+    "message": "Для каких адресов"
+  },
+  "scopeAll": {
+    "message": "$1 и все подсайты"
+  },
+  "scopeAllDetail": {
+    "message": "$1 и любые другие"
+  },
+  "scopeOne": {
+    "message": "Только $1"
+  },
+  "scopeOneDetail": {
+    "message": "Другие подсайты правило не трогает"
+  },
+  "allowedExits": {
+    "message": "Разрешённые выходы"
+  },
+  "now": {
+    "message": "сейчас"
+  },
+  "otherAddress": {
+    "message": "Другой адрес"
+  },
+  "add": {
+    "message": "Добавить"
+  },
+  "cancel": {
+    "message": "Отмена"
+  },
+  "notAnAddress": {
+    "message": "«$1» — не IP-адрес"
+  },
+  "needsDomain": {
+    "message": "Введите сайт, например github.com"
+  },
+  "needsExitChoice": {
+    "message": "Выберите хотя бы один выход, при котором сайт открывается"
+  },
+  "errorNoHost": {
+    "message": "Нет связи с Argus"
+  },
+  "errorNoAnswer": {
+    "message": "Argus не ответил вовремя"
+  },
+  "closedTitle": {
+    "message": "$1 закрыт — Argus"
+  },
+  "blockedWrong": {
+    "message": "Для этого сайта нужен другой выход"
+  },
+  "blockedWrongText": {
+    "message": "Argus закрыл сайт, чтобы он не увидел ваш нынешний выход. Переключите его в клиенте туннеля."
+  },
+  "blockedChecking": {
+    "message": "Проверяю новый выход"
+  },
+  "blockedCheckingText": {
+    "message": "Выход сменился. Пока Argus не проверит новый IP, сайт подождёт."
+  },
+  "blockedHeld": {
+    "message": "Выход не проверен"
+  },
+  "blockedNoArgusText": {
+    "message": "Без Argus расширение не знает ваш выход, поэтому сайты с правилами закрыты."
+  },
+  "needsExitLabel": {
+    "message": "Нужен выход"
+  },
+  "nowLabel": {
+    "message": "Сейчас"
+  },
+  "nowChecking": {
+    "message": "Проверяется"
+  },
+  "nowCheckingNote": {
+    "message": "обычно несколько секунд"
+  },
+  "nowUnknown": {
+    "message": "Неизвестно"
+  },
+  "waitWrong": {
+    "message": "Жду выход $1. Как только он появится, страница откроется сама."
+  },
+  "waitChecking": {
+    "message": "Если новый выход — $1, сайт откроется сам."
+  },
+  "waitNoArgus": {
+    "message": "Как только Argus ответит и выход подойдёт, страница откроется сама."
+  },
+  "stopChecking": {
+    "message": "Не проверять сайт в этом браузере"
+  },
+  "stopCheckingTitle": {
+    "message": "Не проверять $1 в этом браузере?"
+  },
+  "stopCheckingText": {
+    "message": "$1 будет открываться в этом браузере при любом выходе. В других браузерах и в Argus правило останется, а отключение попадёт в журнал."
+  },
+  "switchOffAndOpen": {
+    "message": "Отключить и открыть сайт"
+  },
+  "blockedNoRule": {
+    "message": "Для этого сайта правила нет"
+  },
+  "blockedNoRuleText": {
+    "message": "Argus больше не закрывает этот сайт. Откройте его, если ждали именно его."
+  },
+  "openSite": {
+    "message": "Открыть $1"
+  }
+}

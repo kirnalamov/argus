@@ -11,7 +11,7 @@ use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::windows::ffi::OsStringExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-use std::ptr::{null, null_mut};
+use std::ptr::null;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex, Once};
@@ -19,32 +19,14 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use windows_sys::Win32::Foundation::{
-    ERROR_FILE_NOT_FOUND, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, GetLastError, HANDLE,
-    HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, LocalFree, SetHandleInformation, WAIT_OBJECT_0,
-};
-use windows_sys::Win32::Security::Authorization::{
-    ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo, SDDL_REVISION_1,
-    SE_KERNEL_OBJECT,
-};
-use windows_sys::Win32::Security::{
-    IsWellKnownSid, OWNER_SECURITY_INFORMATION, SECURITY_ATTRIBUTES, WinBuiltinAdministratorsSid,
-    WinLocalSystemSid,
-};
-use windows_sys::Win32::Storage::FileSystem::{
-    CreateFileW, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_READ_ATTRIBUTES, FILE_READ_DATA,
-    FILE_WRITE_DATA, OPEN_EXISTING, PIPE_ACCESS_DUPLEX, READ_CONTROL, SECURITY_IDENTIFICATION,
-    SECURITY_SQOS_PRESENT, SYNCHRONIZE,
+    HANDLE, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, SetHandleInformation, WAIT_OBJECT_0,
 };
 use windows_sys::Win32::System::Console::{
     ENABLE_VIRTUAL_TERMINAL_PROCESSING, GetConsoleMode, GetConsoleProcessList, GetStdHandle,
     STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetConsoleCtrlHandler, SetConsoleMode,
 };
 use windows_sys::Win32::System::Environment::GetCommandLineW;
-use windows_sys::Win32::System::Pipes::{
-    ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeClientProcessId, PIPE_READMODE_BYTE,
-    PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
-    WaitNamedPipeW,
-};
+use windows_sys::Win32::System::Pipes::GetNamedPipeClientProcessId;
 use windows_sys::Win32::System::Threading::{
     CREATE_SUSPENDED, CreateProcessW, GetExitCodeProcess, INFINITE, PROCESS_INFORMATION,
     PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, STARTF_USESTDHANDLES, STARTUPINFOW,
@@ -53,6 +35,7 @@ use windows_sys::Win32::System::Threading::{
 use windows_sys::core::BOOL;
 
 use super::console::is_command;
+use super::pipe::{Connect, connect};
 use super::process::{
     desktop_user_sid, is_elevated, open_process, process_created, process_image,
     process_is_elevated, process_user,
@@ -120,7 +103,7 @@ pub fn serve(supervisor: SupervisorHandle) {
     *super::lock(&TARGET) = Some(supervisor);
     SERVER.call_once(|| {
         std::thread::spawn(|| {
-            if let Err(error) = listen() {
+            if let Err(error) = super::pipe::listen(PIPE, answer) {
                 log::error!(
                     "{}",
                     tf!(
@@ -136,64 +119,6 @@ pub fn serve(supervisor: SupervisorHandle) {
 /// Commands fail until the next [`serve`].
 pub fn stop_serving() {
     super::lock(&TARGET).take();
-}
-
-fn listen() -> std::io::Result<()> {
-    let name = wide(PIPE);
-    // Only administrators and the system may create it, any signed-in user may
-    // read and write: not create further instances, which would take calls away.
-    let rules = wide("O:BAD:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;0x120083;;;IU)");
-    let mut descriptor = null_mut();
-    // SAFETY: a NUL-terminated string and a valid out pointer. The descriptor stays
-    // allocated for as long as this server listens.
-    let ok = unsafe {
-        ConvertStringSecurityDescriptorToSecurityDescriptorW(
-            rules.as_ptr(),
-            SDDL_REVISION_1,
-            &raw mut descriptor,
-            null_mut(),
-        )
-    };
-    if ok == 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    let attributes = SECURITY_ATTRIBUTES {
-        nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
-        lpSecurityDescriptor: descriptor,
-        bInheritHandle: 0,
-    };
-    // The first instance fails if somebody else already listens under this name.
-    let mut first = FILE_FLAG_FIRST_PIPE_INSTANCE;
-    loop {
-        // SAFETY: valid name and attributes. The handle is owned from here on.
-        let pipe = unsafe {
-            CreateNamedPipeW(
-                name.as_ptr(),
-                PIPE_ACCESS_DUPLEX | first,
-                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
-                PIPE_UNLIMITED_INSTANCES,
-                64 * 1024,
-                64 * 1024,
-                0,
-                &raw const attributes,
-            )
-        };
-        if pipe == INVALID_HANDLE_VALUE {
-            let error = std::io::Error::last_os_error();
-            // SAFETY: allocated by the conversion above.
-            unsafe { LocalFree(descriptor) };
-            return Err(error);
-        }
-        first = 0;
-        // SAFETY: just created.
-        let pipe = unsafe { OwnedHandle::from_raw_handle(pipe) };
-        // SAFETY: a valid pipe; synchronous, so no OVERLAPPED.
-        let connected = unsafe { ConnectNamedPipe(pipe.as_raw_handle(), null_mut()) } != 0
-            || unsafe { GetLastError() } == ERROR_PIPE_CONNECTED;
-        if connected {
-            std::thread::spawn(move || answer(pipe));
-        }
-    }
 }
 
 /// Serves one command until its program has started or it gave up.
@@ -499,7 +424,7 @@ fn run_command(command: &str) -> Result<u32, String> {
     }
     // SAFETY: a valid handler for the life of the process.
     unsafe { SetConsoleCtrlHandler(Some(on_ctrl), 1) };
-    let pipe = connect().map_err(|error| match error {
+    let pipe = connect(PIPE).map_err(|error| match error {
         Connect::NotRunning => tf!(
             "Argus is not running, so “{command}” cannot start under its protection. Start Argus and try again",
             command
@@ -696,81 +621,6 @@ fn wait_for(handle: u64) -> Result<u32, String> {
         }
     }
     Ok(code)
-}
-
-enum Connect {
-    NotRunning,
-    Untrusted,
-    Failed(std::io::Error),
-}
-
-fn connect() -> Result<OwnedHandle, Connect> {
-    let name = wide(PIPE);
-    // Reading and writing data, nothing that could create an instance.
-    let access =
-        FILE_READ_DATA | FILE_WRITE_DATA | FILE_READ_ATTRIBUTES | READ_CONTROL | SYNCHRONIZE;
-    for _ in 0..10 {
-        // SAFETY: a NUL-terminated name. The server may only identify, not act as us.
-        let pipe = unsafe {
-            CreateFileW(
-                name.as_ptr(),
-                access,
-                0,
-                null(),
-                OPEN_EXISTING,
-                SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION,
-                null_mut(),
-            )
-        };
-        if pipe != INVALID_HANDLE_VALUE {
-            // SAFETY: just opened.
-            let pipe = unsafe { OwnedHandle::from_raw_handle(pipe) };
-            if !belongs_to_administrators(&pipe) {
-                return Err(Connect::Untrusted);
-            }
-            return Ok(pipe);
-        }
-        // SAFETY: no preconditions.
-        match unsafe { GetLastError() } {
-            ERROR_FILE_NOT_FOUND => return Err(Connect::NotRunning),
-            // SAFETY: a NUL-terminated name.
-            ERROR_PIPE_BUSY => unsafe {
-                WaitNamedPipeW(name.as_ptr(), 2_000);
-            },
-            _ => return Err(Connect::Failed(std::io::Error::last_os_error())),
-        }
-    }
-    Err(Connect::Failed(std::io::Error::from_raw_os_error(
-        ERROR_PIPE_BUSY as i32,
-    )))
-}
-
-/// Any program could listen under this name if Argus does not. The real one runs
-/// with administrator rights, so the pipe belongs to them.
-fn belongs_to_administrators(pipe: &OwnedHandle) -> bool {
-    let mut owner = null_mut();
-    let mut descriptor = null_mut();
-    // SAFETY: valid out pointers; `owner` points into the descriptor, which is freed
-    // after its last use.
-    unsafe {
-        let code = GetSecurityInfo(
-            pipe.as_raw_handle(),
-            SE_KERNEL_OBJECT,
-            OWNER_SECURITY_INFORMATION,
-            &raw mut owner,
-            null_mut(),
-            null_mut(),
-            null_mut(),
-            &raw mut descriptor,
-        );
-        if code != 0 {
-            return false;
-        }
-        let trusted = IsWellKnownSid(owner, WinBuiltinAdministratorsSid) != 0
-            || IsWellKnownSid(owner, WinLocalSystemSid) != 0;
-        LocalFree(descriptor);
-        trusted
-    }
 }
 
 /// What follows the program in the command line of this process, as typed.

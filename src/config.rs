@@ -6,8 +6,10 @@
 
 mod package;
 mod save;
+mod site;
 mod versioned;
 
+pub use site::{SiteRule, normalize_domain};
 pub use versioned::{FirewallApp, Home, is_other_version, may_still_start, newer_version};
 
 pub use package::{
@@ -56,6 +58,8 @@ pub struct Config {
     pub apps: Vec<ProtectedApp>,
     /// Rules of Windows Defender Firewall that follow updates.
     pub firewall: Vec<FirewallApp>,
+    /// Sites that the browser extension opens only at certain exits.
+    pub sites: Vec<SiteRule>,
 }
 
 /// The file as written, before defaults that depend on other settings.
@@ -75,6 +79,8 @@ struct RawConfig {
     apps: Vec<ProtectedApp>,
     #[serde(default)]
     firewall: Vec<FirewallApp>,
+    #[serde(default, rename = "site")]
+    sites: Vec<SiteRule>,
 }
 
 /// How protected apps reach the internet.
@@ -815,6 +821,7 @@ impl Config {
             desktop: raw.desktop,
             apps: raw.apps,
             firewall: raw.firewall,
+            sites: raw.sites,
         };
         for app in &mut config.apps {
             for helper in std::mem::take(&mut app.helpers) {
@@ -836,6 +843,7 @@ impl Config {
             desktop: DesktopConfig::default(),
             apps: Vec::new(),
             firewall: Vec::new(),
+            sites: Vec::new(),
         }
     }
 
@@ -899,6 +907,12 @@ impl Config {
         }
         if let Some(home) = &self.home {
             home.validate()?;
+        }
+        for (index, site) in self.sites.iter().enumerate() {
+            site.validate()?;
+            if self.sites[..index].iter().any(|s| s.domain == site.domain) {
+                return Err(tf!("the site “{}” has two rules", site.domain));
+            }
         }
         self.desktop.validate()
     }

@@ -1,0 +1,71 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Argus</title>
+<link rel="icon" href="images/icon32.png">
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="blocked.css">
+</head>
+<body class="blocked">
+<div class="light" id="light" aria-hidden="true"></div>
+<img class="head" src="images/head.webp" alt="">
+
+<main class="page">
+  <div class="brand">
+    <img src="images/eye.png" alt="">
+    <span class="title">Argus</span>
+    <span class="pill" id="site-name"></span>
+  </div>
+
+  <div class="words">
+    <h1 class="title" id="headline"></h1>
+    <p id="explain"></p>
+  </div>
+
+  <div class="exits" id="exits">
+    <div class="exit">
+      <span class="flag-box" id="need-flag"></span>
+      <div class="exit-text">
+        <span class="muted" data-i18n="needsExitLabel"></span>
+        <span class="exit-ip numbers" id="need-ip"></span>
+        <span class="muted" id="need-country"></span>
+      </div>
+    </div>
+    <div class="exit now">
+      <span class="flag-box" id="now-flag"></span>
+      <div class="exit-text">
+        <span class="muted" data-i18n="nowLabel"></span>
+        <span class="exit-ip numbers" id="now-ip"></span>
+        <span class="now-note" id="now-country"></span>
+      </div>
+    </div>
+  </div>
+
+  <div class="wait" role="status" id="wait-line">
+    <span class="dot" aria-hidden="true"></span>
+    <span id="wait"></span>
+  </div>
+
+  <a class="plain-button big leave" id="leave" hidden></a>
+
+  <div class="buttons" id="buttons">
+    <button type="button" class="main-button big" id="open-argus" data-i18n="openArgus"></button>
+    <button type="button" class="plain-button big" id="ask" data-i18n="stopChecking"></button>
+  </div>
+
+  <section class="panel ask" id="asking" hidden>
+    <strong id="ask-title"></strong>
+    <p id="ask-text"></p>
+    <div class="buttons">
+      <button type="button" class="main-button" id="switch-off" data-i18n="switchOffAndOpen"></button>
+      <button type="button" class="plain-button" id="keep" data-i18n="cancel"></button>
+    </div>
+  </section>
+</main>
+
+<script src="common.js"></script>
+<script src="demo.js"></script>
+<script src="blocked.js"></script>
+</body>
+</html>

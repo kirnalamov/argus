@@ -5,6 +5,7 @@ pub mod lang;
 
 pub mod activity;
 pub mod backend;
+pub mod browser;
 pub mod config;
 pub mod console;
 pub mod geo_sync;

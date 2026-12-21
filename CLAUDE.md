@@ -20,6 +20,8 @@ Argus — локальный kill switch для отдельных програ�
 Главные точки входа: `src/supervisor.rs` (состояние и события агента),
 `src/backend.rs` (трейт `SecurityBackend`), `src/windows_backend/` (WFP, процессы,
 события), `src/gui.rs` и `src/gui/` (дашборд и трей, фича `gui`), `src/config.rs`.
+Расширение для браузера — `extension/` (Manifest V3, без сборки) и `src/browser.rs`
+(протокол); тесты его общей логики: `node --test extension/test/common.test.js`.
 
 ## Артефакты в Claude (макеты и материалы)
 

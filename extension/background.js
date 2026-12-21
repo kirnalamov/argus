@@ -1,0 +1,177 @@
+// Keeps the link to Argus and closes the sites whose exit is not the current one.
+//
+// The state lives in storage.local, so that the popup and the page in place of a site
+// follow it, and so that rules from the last contact with Argus still close sites
+// after the browser restarts:
+// - enabled: whether the extension checks sites in this browser (default true);
+// - offHere: { domain: true } for rules switched off in this browser;
+// - link: { connected, agent, problem } as the host last told;
+// - known: { sites, exits, at } from the last time Argus answered.
+"use strict";
+
+if (typeof importScripts === "function" && !globalThis.Argus) {
+  importScripts("common.js");
+}
+
+const { api } = globalThis.Argus;
+const A = globalThis.Argus;
+const BLOCKED_PAGE = api.runtime.getURL("blocked.html");
+const RETRY_MS = 5000;
+const REPLY_MS = 15000;
+
+let port = null;
+let retry = null;
+let nextId = 1;
+const waiting = new Map();
+let lastLink = null;
+
+function connect() {
+  if (port) return;
+  clearTimeout(retry);
+  retry = null;
+  let opened;
+  try {
+    opened = api.runtime.connectNative(A.HOST);
+  } catch (error) {
+    setLink({ connected: false, agent: null, problem: { host: String(error && error.message) } });
+    later();
+    return;
+  }
+  port = opened;
+  opened.onMessage.addListener(heard);
+  opened.onDisconnect.addListener((gone) => {
+    // Chromium says why in lastError, Firefox in the port.
+    const error = (api.runtime.lastError && api.runtime.lastError.message) || (gone.error && gone.error.message);
+    if (port === opened) port = null;
+    for (const done of waiting.values()) done(A.message("errorNoHost"));
+    waiting.clear();
+    setLink({ connected: false, agent: null, problem: { host: error || "" } });
+    later();
+  });
+}
+
+function later() {
+  if (!retry) {
+    retry = setTimeout(() => {
+      retry = null;
+      connect();
+    }, RETRY_MS);
+  }
+}
+
+function heard(message) {
+  if (message.type === "state") {
+    setLink({ connected: message.connected, agent: message.agent || null, problem: message.problem || null });
+  } else if (message.type === "reply") {
+    const done = waiting.get(message.id);
+    waiting.delete(message.id);
+    if (done) done(message.error || null);
+  }
+}
+
+async function setLink(link) {
+  const text = JSON.stringify(link);
+  if (text === lastLink) return;
+  lastLink = text;
+  const change = { link };
+  if (link.agent) {
+    change.known = { sites: link.agent.sites, exits: link.agent.exits, at: Date.now() };
+  }
+  await api.storage.local.set(change);
+}
+
+/** Sends a request to Argus and resolves to an error text, or null on success. */
+function ask(request) {
+  connect();
+  if (!port) return Promise.resolve(A.message("errorNoHost"));
+  const id = nextId++;
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      waiting.delete(id);
+      resolve(A.message("errorNoAnswer"));
+    }, REPLY_MS);
+    waiting.set(id, (error) => {
+      clearTimeout(timer);
+      resolve(error);
+    });
+    port.postMessage({ ...request, id });
+  });
+}
+
+function tell(message) {
+  connect();
+  if (port) port.postMessage(message);
+}
+
+let applying = Promise.resolve();
+
+/** Puts the closing rules in step with the state. Runs one at a time. */
+function apply() {
+  applying = applying.then(applyNow).catch((error) => console.error("Argus:", error));
+  return applying;
+}
+
+async function applyNow() {
+  const store = await api.storage.local.get(["enabled", "offHere", "link", "known"]);
+  const sites = A.knownSites(store);
+  const closed = sites.filter((site) => A.isClosed(A.verdict(store, site)));
+  const old = await api.declarativeNetRequest.getDynamicRules();
+  await api.declarativeNetRequest.updateDynamicRules({
+    removeRuleIds: old.map((rule) => rule.id),
+    addRules: A.blockRules(closed, BLOCKED_PAGE),
+  });
+  if (closed.length === 0) return;
+  // Pages that are already open would keep talking to the site.
+  const tabs = await api.tabs.query({});
+  for (const tab of tabs) {
+    const host = tab.url && A.hostOf(tab.url);
+    if (host && closed.some((site) => A.covers(site, host))) {
+      api.tabs.update(tab.id, { url: BLOCKED_PAGE + "#" + tab.url }).catch(() => {});
+    }
+  }
+}
+
+api.storage.onChanged.addListener(async (changes, area) => {
+  if (area !== "local") return;
+  if (changes.offHere) {
+    const before = changes.offHere.oldValue || {};
+    const now = changes.offHere.newValue || {};
+    const browser = await A.browserName();
+    for (const domain of Object.keys(now)) {
+      if (now[domain] && !before[domain]) tell({ type: "off_here", domain, browser });
+    }
+  }
+  if (changes.enabled || changes.offHere || changes.link || changes.known) apply();
+});
+
+api.runtime.onMessage.addListener((message, sender, reply) => {
+  if (sender.id !== api.runtime.id) return false;
+  if (message.type === "add_site") {
+    ask({ type: "add_site", site: message.site }).then((error) => reply({ error }));
+    return true;
+  }
+  if (message.type === "open_argus") {
+    tell({ type: "open_argus" });
+    reply({});
+    return false;
+  }
+  if (message.type === "connect") {
+    connect();
+    reply({});
+    return false;
+  }
+  return false;
+});
+
+// The link may have broken while the background slept.
+api.alarms.create("argus-link", { periodInMinutes: 1 });
+api.alarms.onAlarm.addListener(() => connect());
+api.runtime.onStartup.addListener(() => connect());
+api.runtime.onInstalled.addListener(() => connect());
+
+// What was stored before is history: until the host answers, nothing is known, and
+// the sites with rules stay closed.
+setLink({ connected: false, agent: null, problem: null }).then(() => {
+  connect();
+  apply();
+});

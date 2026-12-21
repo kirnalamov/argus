@@ -1,0 +1,281 @@
+{
+  "lang": {
+    "message": "en"
+  },
+  "name": {
+    "message": "Argus"
+  },
+  "description": {
+    "message": "Opens chosen sites only at the exits you allow, and closes them at any other. Works with the Argus app for Windows."
+  },
+  "openArgus": {
+    "message": "Open Argus"
+  },
+  "startArgus": {
+    "message": "Start Argus"
+  },
+  "extension": {
+    "message": "Extension"
+  },
+  "turnOff": {
+    "message": "Turn the extension off in this browser"
+  },
+  "turnOn": {
+    "message": "Turn the extension on in this browser"
+  },
+  "extensionOn": {
+    "message": "Extension is on"
+  },
+  "extensionOff": {
+    "message": "Extension is off"
+  },
+  "extensionOffNote": {
+    "message": "Sites open at any exit. Argus protects your Windows apps as before"
+  },
+  "noArgus": {
+    "message": "No link to Argus"
+  },
+  "noArgusNote": {
+    "message": "The extension is on, but does not know the exit"
+  },
+  "noArgusText": {
+    "message": "Without Argus the extension does not know which exit you use. So sites with rules are closed, and the others open as usual."
+  },
+  "connecting": {
+    "message": "Connecting to Argus…"
+  },
+  "hostMissing": {
+    "message": "The browser cannot start Argus for the extension. Register Argus with the browser, as the README of the extension says, and try again. Until then sites with rules stay closed."
+  },
+  "tryAgain": {
+    "message": "Try again"
+  },
+  "untrusted": {
+    "message": "Another program answers in the name of Argus, so the extension does not trust it. Sites with rules stay closed."
+  },
+  "routeTunnel": {
+    "message": "tunnel $1"
+  },
+  "routeProxy": {
+    "message": "proxy $1"
+  },
+  "holdNoArgus": {
+    "message": "No link to Argus"
+  },
+  "holdStarting": {
+    "message": "Argus is starting"
+  },
+  "holdChecking": {
+    "message": "Argus is checking the exit"
+  },
+  "holdBlocked": {
+    "message": "Argus has not confirmed the exit"
+  },
+  "holdPathDown": {
+    "message": "The tunnel is gone. Sites with rules wait for it"
+  },
+  "holdPaused": {
+    "message": "Argus is paused, so the exit is not checked"
+  },
+  "holdFailed": {
+    "message": "Argus has an error and does not check the exit"
+  },
+  "holdStopped": {
+    "message": "Argus is not protecting, so the exit is not checked"
+  },
+  "thisSite": {
+    "message": "This site"
+  },
+  "noRuleHere": {
+    "message": "No rule: opens at any exit"
+  },
+  "addRule": {
+    "message": "Add a rule"
+  },
+  "needsExit": {
+    "message": "Needs exit $1"
+  },
+  "andMore": {
+    "message": "and $1 more"
+  },
+  "noExits": {
+    "message": "No exit allowed"
+  },
+  "siteOpen": {
+    "message": "The exit fits, the site is open"
+  },
+  "siteWrong": {
+    "message": "Site closed: the exit is a different one now"
+  },
+  "siteChecking": {
+    "message": "The site waits while Argus checks the exit"
+  },
+  "siteNoArgus": {
+    "message": "Site closed: no link to Argus"
+  },
+  "siteOffHere": {
+    "message": "Not checked in this browser"
+  },
+  "siteFree": {
+    "message": "The extension is off: opens at any exit"
+  },
+  "switchExit": {
+    "message": "Switch the exit in your tunnel client to $1. The site opens by itself as soon as Argus has checked it."
+  },
+  "ruleFor": {
+    "message": "Rule for $1"
+  },
+  "rules": {
+    "message": "Rules"
+  },
+  "rulesCount": {
+    "message": "Rules · $1 of $2 on"
+  },
+  "addSite": {
+    "message": "Add a site"
+  },
+  "addNeedsArgus": {
+    "message": "Argus keeps the rules, so it has to be running"
+  },
+  "noRules": {
+    "message": "No rules yet. Open a site and add it: it will open only at the exits you choose."
+  },
+  "offHereNote": {
+    "message": "What you switch off here applies to this browser only."
+  },
+  "rulesFromLastContact": {
+    "message": "Rules as of the last contact with Argus. Until it answers, these sites are closed."
+  },
+  "fits": {
+    "message": "fits"
+  },
+  "closed": {
+    "message": "closed"
+  },
+  "waits": {
+    "message": "waits for the check"
+  },
+  "offHere": {
+    "message": "off here"
+  },
+  "back": {
+    "message": "Back"
+  },
+  "newRule": {
+    "message": "New rule"
+  },
+  "site": {
+    "message": "Site"
+  },
+  "whichAddresses": {
+    "message": "Which addresses"
+  },
+  "scopeAll": {
+    "message": "$1 and all its subdomains"
+  },
+  "scopeAllDetail": {
+    "message": "$1 and any other"
+  },
+  "scopeOne": {
+    "message": "Only $1"
+  },
+  "scopeOneDetail": {
+    "message": "The rule leaves other subdomains alone"
+  },
+  "allowedExits": {
+    "message": "Allowed exits"
+  },
+  "now": {
+    "message": "now"
+  },
+  "otherAddress": {
+    "message": "Another address"
+  },
+  "add": {
+    "message": "Add"
+  },
+  "cancel": {
+    "message": "Cancel"
+  },
+  "notAnAddress": {
+    "message": "“$1” is not an IP address"
+  },
+  "needsDomain": {
+    "message": "Enter a site, such as github.com"
+  },
+  "needsExitChoice": {
+    "message": "Choose at least one exit at which the site opens"
+  },
+  "errorNoHost": {
+    "message": "No link to Argus"
+  },
+  "errorNoAnswer": {
+    "message": "Argus did not answer in time"
+  },
+  "closedTitle": {
+    "message": "$1 is closed — Argus"
+  },
+  "blockedWrong": {
+    "message": "This site needs another exit"
+  },
+  "blockedWrongText": {
+    "message": "Argus closed the site so that it does not see your current exit. Switch the exit in your tunnel client."
+  },
+  "blockedChecking": {
+    "message": "Checking the new exit"
+  },
+  "blockedCheckingText": {
+    "message": "The exit has changed. Until Argus has checked the new address, the site waits."
+  },
+  "blockedHeld": {
+    "message": "The exit is not checked"
+  },
+  "blockedNoArgusText": {
+    "message": "Without Argus the extension does not know your exit, so sites with rules are closed."
+  },
+  "needsExitLabel": {
+    "message": "Needs exit"
+  },
+  "nowLabel": {
+    "message": "Now"
+  },
+  "nowChecking": {
+    "message": "Being checked"
+  },
+  "nowCheckingNote": {
+    "message": "usually a few seconds"
+  },
+  "nowUnknown": {
+    "message": "Unknown"
+  },
+  "waitWrong": {
+    "message": "Waiting for exit $1. As soon as it is there, the page opens by itself."
+  },
+  "waitChecking": {
+    "message": "If the new exit is $1, the site opens by itself."
+  },
+  "waitNoArgus": {
+    "message": "As soon as Argus answers and the exit fits, the page opens by itself."
+  },
+  "stopChecking": {
+    "message": "Stop checking the site in this browser"
+  },
+  "stopCheckingTitle": {
+    "message": "Stop checking $1 in this browser?"
+  },
+  "stopCheckingText": {
+    "message": "$1 will open in this browser at any exit. In other browsers and in Argus the rule stays, and the journal of Argus notes that it was switched off."
+  },
+  "switchOffAndOpen": {
+    "message": "Switch off and open the site"
+  },
+  "blockedNoRule": {
+    "message": "No rule for this site"
+  },
+  "blockedNoRuleText": {
+    "message": "Argus no longer closes this site. Open it if it is the one you expected."
+  },
+  "openSite": {
+    "message": "Open $1"
+  }
+}

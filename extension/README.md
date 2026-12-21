@@ -1,0 +1,82 @@
+# Argus for browsers
+
+The extension opens chosen sites only at the exits you allow and closes them at any
+other one. It works with Argus for Windows, which knows the exit: Argus keeps the rules
+in its settings (`[[site]]` in `config.toml`), and the extension asks it over native
+messaging. Without Argus the extension does not know the exit, so sites with rules stay
+closed and the others open as usual.
+
+One code base serves Chromium browsers (Chrome, Edge, Brave and others, version 121 or
+newer) and Firefox 128 or newer. It is Manifest V3 and needs no build step.
+
+## What it does
+
+- The popup shows whether the extension is on in this browser, the exit Argus uses and
+  its route (tunnel or proxy), the rule for the open site, and all rules.
+- **Add a site** saves a rule in Argus: the site, with or without its subdomains, and
+  the exits at which it opens. Argus writes it to `config.toml` like any other change.
+- A rule can be switched off in one browser. It stays in Argus and in other browsers,
+  and the journal of Argus notes the change.
+- At a wrong exit, while Argus checks a new exit, and while Argus cannot be reached,
+  pages of the site are replaced by a page of Argus that says why. Everything else the
+  site would load is blocked. The page opens the site by itself once the exit fits.
+- The power button switches the checks off in this browser. The protection of Windows
+  apps does not change.
+
+## Install for testing
+
+1. **Let the browser start Argus.** Browsers start a native messaging host only if the
+   registry of the current user names it. In PowerShell, from the folder of the
+   repository:
+
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File extension\register-host.ps1
+   ```
+
+   It registers the installed `C:\Program Files\Argus\Argus.exe`. For a build of your
+   own, pass `-Argus C:\path\to\argus-gui.exe`: the browser must start the same file as
+   the running Argus, or Argus does not answer. `-Remove` takes everything away again.
+   Nothing needs administrator rights.
+
+2. **Chrome, Edge, Brave:** open `chrome://extensions` (`edge://extensions` in Edge),
+   switch on developer mode, choose **Load unpacked** and pick the `extension` folder.
+   The key in `manifest.json` keeps the id at `jeemkeomifchlmkidbpoabilmknopjmm`, which
+   the registered host expects.
+
+3. **Firefox:** open `about:debugging#/runtime/this-firefox`, choose **Load Temporary
+   Add-on…** and pick `extension\manifest.json`. A temporary add-on goes when Firefox
+   closes. If sites are not closed, allow the extension to access all sites in
+   `about:addons` → Argus → Permissions.
+
+4. Start Argus with this version (the running Argus must have the pipe
+   `\\.\pipe\argus-browser`, which came with it), open the popup and add a site.
+
+## How it is built
+
+| File | What it does |
+|---|---|
+| `manifest.json` | Both browsers: `service_worker` for Chromium, `scripts` for Firefox |
+| `common.js` | Shared by all pages: which rule covers a host, whether a site is closed, the rules of `declarativeNetRequest`, flags and texts |
+| `background.js` | The native port to Argus, the state in `storage.local`, the closing rules, pages already open |
+| `popup.html`, `popup.js` | The popup: state, this site, the rules, a new rule |
+| `blocked.html`, `blocked.js` | The page in place of a closed site |
+| `style.css`, `blocked.css` | The look of Argus: colors, Geologica and Golos Text |
+| `demo.js` | States for a look without a browser: serve the folder and open `popup.html?demo=wrong` |
+| `register-host.ps1` | The registration of the host for the current user |
+
+The protocol is in `src/browser.rs`. Tests of the shared logic:
+
+```powershell
+node --test extension/test/common.test.js
+```
+
+## Limits
+
+- The extension trusts the exit of Argus. That is the browser's exit only if the
+  browser goes through the tunnel too: with a tunnel for the whole system, or with the
+  browser among the apps Argus protects. With a proxy, the browser must use the same
+  proxy.
+- Per-site cookies and geolocation from the mockup are not there yet, and neither are
+  the notices in the corner of the page.
+- Rules are added from the extension and removed in `config.toml`; the dashboard does
+  not show them yet.
