@@ -1760,6 +1760,8 @@ pub static TEXTS: &[(&str, &str)] = &[
     ("the round button", "круглая кнопка"),
     ("the route could not be checked: {}", "не удалось проверить маршрут: {}"),
     ("the rule `country` needs `allowed_country`", "для правила `country` нужно указать `allowed_country`"),
+    ("the rule for {} also covers its subdomains, and the browser may only narrow rules. Change it in the settings of Argus", "правило для {} действует и на подсайты, а браузер может только сужать правила. Измените его в настройках Argus"),
+    ("the rule for {} does not allow the exit {}, and the browser may only narrow rules. Change it in the settings of Argus", "правило для {} не разрешает выход {}, а браузер может только сужать правила. Измените его в настройках Argus"),
     ("the rule no longer exists", "правила больше нет"),
     ("the service “{}”", "службе «{}»"),
     ("the settings have no app “{unknown}”", "в настройках нет приложения «{unknown}»"),

@@ -6,12 +6,14 @@
 //! talks to it in the browser's framing, a length and then JSON; the pipe carries one
 //! JSON object per line.
 //!
-//! What the extension learns is a [`Snapshot`]: the state of the protection, the exit
-//! and the rules for sites. What it may ask for is narrow: to add a rule, which only
-//! ever closes a site, and to note that a site is no longer checked in one browser.
+//! What the extension learns is a [`Snapshot`]: the state of the protection, the exit,
+//! the rules for sites, and whether Argus protects the browser itself. What it may ask
+//! for is narrow: to add a rule or narrow one, which only ever closes sites (see
+//! [`add_site`]), and to note that a site is no longer checked in one browser.
 
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::IpAddr;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -46,6 +48,30 @@ pub struct Snapshot {
     pub sites: Vec<Site>,
     /// Exits a new rule may offer: the current one first, then those that rules name.
     pub exits: Vec<Exit>,
+    /// The browser that asks, filled in for each connection of the pipe.
+    #[serde(default)]
+    pub browser: Option<BrowserSeen>,
+}
+
+/// The browser whose extension asks, as Argus sees it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BrowserSeen {
+    /// The name of its executable, such as `chrome.exe`.
+    pub name: String,
+    /// Whether it is one of the protected apps, so that it goes online only through
+    /// the tunnel or proxy. Otherwise the exit of Argus may not be the browser's.
+    pub protected: bool,
+}
+
+/// The browser among the processes that started the host, nearest first. Chromium
+/// starts its hosts through `cmd.exe`.
+pub fn browser_of(ancestors: &[PathBuf]) -> Option<&PathBuf> {
+    ancestors.iter().find(|image| {
+        let name = image
+            .file_name()
+            .map(|name| name.to_string_lossy().to_ascii_lowercase());
+        !matches!(name.as_deref(), Some("cmd.exe" | "conhost.exe"))
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -157,6 +183,7 @@ pub fn snapshot(state: &AgentState, config: Option<&Config>) -> Snapshot {
         exit_known,
         sites: rules.iter().map(Site::from).collect(),
         exits,
+        browser: None,
     }
 }
 
@@ -190,8 +217,27 @@ impl NewSite {
     }
 }
 
-/// Puts a rule into the settings, in place of an older one for the same domain.
-pub fn add_site(config: &mut Config, rule: SiteRule) {
+/// Puts a rule from the browser into the settings, in place of an older one for the
+/// same domain. Any program of the user can ask in the name of the extension, so a rule
+/// may only close more: it may not allow an exit that a rule covering the same domain
+/// does not allow (the most specific rule decides for a host), nor stop covering
+/// subdomains that the old rule covered. Widening is left to the user, in Argus.
+pub fn add_site(config: &mut Config, rule: SiteRule) -> Result<(), String> {
+    for old in config.sites.iter().filter(|old| old.covers(&rule.domain)) {
+        if let Some(extra) = rule.allowed_ips.iter().find(|saved| !old.allows(saved.ip)) {
+            return Err(tf!(
+                "the rule for {} does not allow the exit {}, and the browser may only narrow rules. Change it in the settings of Argus",
+                old.domain,
+                extra.ip
+            ));
+        }
+        if old.domain == rule.domain && old.subdomains && !rule.subdomains {
+            return Err(tf!(
+                "the rule for {} also covers its subdomains, and the browser may only narrow rules. Change it in the settings of Argus",
+                old.domain
+            ));
+        }
+    }
     match config
         .sites
         .iter_mut()
@@ -200,6 +246,7 @@ pub fn add_site(config: &mut Config, rule: SiteRule) {
         Some(old) => *old = rule,
         None => config.sites.push(rule),
     }
+    Ok(())
 }
 
 /// What the running Argus does for the pipe. Called on the pipe's threads.
@@ -207,6 +254,8 @@ pub trait Desk: Send + Sync {
     /// `None` until there is anything to tell.
     fn snapshot(&self) -> Option<Snapshot>;
     fn add_site(&self, site: NewSite) -> Result<(), String>;
+    /// Whether a program is one of the protected apps.
+    fn protects(&self, image: &Path) -> bool;
     /// A site that is no longer checked in one browser goes into the journal.
     fn off_here(&self, domain: &str, browser: &str);
 }
@@ -259,7 +308,7 @@ pub enum FromExtension {
 pub enum ToExtension {
     State {
         connected: bool,
-        agent: Option<Snapshot>,
+        agent: Option<Box<Snapshot>>,
         problem: Option<Problem>,
     },
     Reply {
@@ -392,7 +441,8 @@ fn watch<W: Write>(system: &dyn HostSystem, output: &Mutex<W>, done: &AtomicBool
         last = Some(message);
         sent
     };
-    while !done.load(Ordering::Relaxed) {
+    // At least one attempt, also if the browser has already gone again.
+    loop {
         let problem = match system.connect() {
             Ok(mut pipe) => {
                 if pipe
@@ -406,7 +456,7 @@ fn watch<W: Write>(system: &dyn HostSystem, output: &Mutex<W>, done: &AtomicBool
                         };
                         let state = ToExtension::State {
                             connected: true,
-                            agent: Some(snapshot),
+                            agent: Some(Box::new(snapshot)),
                             problem: None,
                         };
                         if !tell(state) {
@@ -424,7 +474,7 @@ fn watch<W: Write>(system: &dyn HostSystem, output: &Mutex<W>, done: &AtomicBool
             agent: None,
             problem: Some(problem),
         };
-        if !tell(state) {
+        if !tell(state) || done.load(Ordering::Relaxed) {
             return;
         }
         std::thread::sleep(RETRY);
@@ -549,20 +599,84 @@ mod tests {
         assert!(bad.to_rule().is_err());
     }
 
+    fn saved(ip: &str) -> SavedIp {
+        SavedIp {
+            ip: ip.parse().unwrap(),
+            name: String::new(),
+            country: None,
+        }
+    }
+
     #[test]
-    fn a_rule_for_a_known_domain_replaces_the_old_one() {
+    fn the_browser_may_add_rules_and_narrow_them() {
         let mut config = config();
-        add_site(
-            &mut config,
-            SiteRule::new("github.com".into(), false, Vec::new()),
-        );
-        add_site(
-            &mut config,
-            SiteRule::new("figma.com".into(), true, Vec::new()),
-        );
+        // github.com allows 203.0.113.7 and covers its subdomains.
+        let narrower = SiteRule::new("github.com".into(), true, Vec::new());
+        add_site(&mut config, narrower).unwrap();
+        assert!(config.sites[0].allowed_ips.is_empty());
+        let figma = SiteRule::new("figma.com".into(), true, vec![saved("198.51.100.24")]);
+        add_site(&mut config, figma).unwrap();
         let domains: Vec<_> = config.sites.iter().map(|s| s.domain.as_str()).collect();
         assert_eq!(domains, ["github.com", "app.slack.com", "figma.com"]);
-        assert!(!config.sites[0].subdomains);
+    }
+
+    #[test]
+    fn the_browser_may_not_widen_a_rule() {
+        let original = config();
+        let mut config = original.clone();
+        let both = vec![saved("203.0.113.7"), saved("198.51.100.24")];
+        let refused = [
+            // Another exit for the same domain.
+            SiteRule::new("github.com".into(), true, both),
+            // Its subdomains left out, so that they would open at any exit.
+            SiteRule::new("github.com".into(), false, vec![saved("203.0.113.7")]),
+            // A subdomain at an exit that the covering rule does not allow.
+            SiteRule::new("gist.github.com".into(), true, vec![saved("198.51.100.24")]),
+        ];
+        for rule in refused {
+            let domain = rule.domain.clone();
+            assert!(add_site(&mut config, rule).is_err(), "{domain}");
+        }
+        assert_eq!(config, original);
+        // A subdomain at an exit that the covering rule allows is narrower.
+        let gist = SiteRule::new("gist.github.com".into(), false, vec![saved("203.0.113.7")]);
+        add_site(&mut config, gist).unwrap();
+    }
+
+    #[test]
+    fn the_browser_is_the_first_ancestor_that_is_not_a_shell() {
+        let chain = |list: &[&str]| list.iter().map(PathBuf::from).collect::<Vec<_>>();
+        let chrome = r"C:\Program Files\Google\Chrome\Application\chrome.exe";
+        let cmd = r"C:\Windows\System32\CMD.EXE";
+        let ancestors = chain(&[cmd, chrome, r"C:\Windows\explorer.exe"]);
+        assert_eq!(browser_of(&ancestors), Some(&PathBuf::from(chrome)));
+        let firefox = r"C:\Program Files\Mozilla Firefox\firefox.exe";
+        assert_eq!(
+            browser_of(&chain(&[firefox])),
+            Some(&PathBuf::from(firefox))
+        );
+        assert_eq!(browser_of(&chain(&[cmd])), None);
+    }
+
+    #[test]
+    fn whether_the_browser_is_protected_reaches_the_extension() {
+        let mut snapshot = snapshot(&protected(), None);
+        assert!(snapshot.browser.is_none());
+        snapshot.browser = Some(BrowserSeen {
+            name: "chrome.exe".into(),
+            protected: false,
+        });
+        let field = r#","browser":{"name":"chrome.exe","protected":false}"#;
+        let text = serde_json::to_string(&snapshot).unwrap();
+        assert!(text.contains(field), "{text}");
+        // What an Argus without the field sends still reads.
+        let older = text.replace(field, "");
+        assert!(
+            serde_json::from_str::<Snapshot>(&older)
+                .unwrap()
+                .browser
+                .is_none()
+        );
     }
 
     #[test]

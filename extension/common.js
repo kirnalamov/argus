@@ -58,6 +58,16 @@
     return site.exits.some((exit) => exit.ip === agent.exit.ip) ? "open" : "wrong";
   }
 
+  /**
+   * The browser's executable if Argus does not protect it. Then the exit of Argus is
+   * the browser's only if the tunnel covers the whole system.
+   */
+  function unprotectedBrowser(store) {
+    const agent = store.link && store.link.connected ? store.link.agent : null;
+    const browser = agent && agent.browser;
+    return browser && browser.protected === false ? browser.name : null;
+  }
+
   function isClosed(verdict) {
     return verdict === "wrong" || verdict === "checking" || verdict === "no_argus";
   }
@@ -209,6 +219,7 @@
     ruleFor,
     knownSites,
     verdict,
+    unprotectedBrowser,
     isClosed,
     blockRules,
     baseDomain,

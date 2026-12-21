@@ -74,8 +74,13 @@ node --test extension/test/common.test.js
 
 - The extension trusts the exit of Argus. That is the browser's exit only if the
   browser goes through the tunnel too: with a tunnel for the whole system, or with the
-  browser among the apps Argus protects. With a proxy, the browser must use the same
+  browser among the apps Argus protects. Argus tells which browser started the host;
+  if it is not a protected app, the popup and the page of a closed site warn about it,
+  but sites still open at a fitting exit. With a proxy, the browser must use the same
   proxy.
+- The extension may add rules and narrow them, never widen them: a new exit for a
+  site that already has a rule, or a rule without the subdomains it used to cover, is
+  changed only in the settings of Argus.
 - Per-site cookies and geolocation from the mockup are not there yet, and neither are
   the notices in the corner of the page.
 - Rules are added from the extension and removed in `config.toml`; the dashboard does

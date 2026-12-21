@@ -32,6 +32,9 @@ function render() {
   $("wait-line").hidden = false;
   $("buttons").hidden = !$("asking").hidden;
   $("leave").hidden = true;
+  const unprotected = A.unprotectedBrowser(store);
+  $("unprotected").hidden = !unprotected;
+  if (unprotected) $("unprotected").textContent = t("blockedUnprotected", [unprotected]);
   const agent = store.link && store.link.connected ? store.link.agent : null;
   const need = site.exits[0];
   const needAll = site.exits.map((exit) => exit.ip).join(", ");
@@ -91,6 +94,7 @@ function renderNoRule() {
   $("wait-line").hidden = true;
   $("buttons").hidden = true;
   $("asking").hidden = true;
+  $("unprotected").hidden = true;
   const leave = $("leave");
   leave.hidden = !host;
   if (host) {

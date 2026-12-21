@@ -4,12 +4,13 @@
 //! own. The state is published here on every turn of the dashboard; a new rule is
 //! handed to the dashboard, which saves it like any other change of the settings.
 
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::Duration;
 
 use crate::browser::{Desk, NewSite, Snapshot, snapshot};
-use crate::config::Config;
+use crate::config::{Config, same_image};
 use crate::supervisor::AgentState;
 
 /// How long the extension waits for a rule to be saved.
@@ -27,6 +28,8 @@ pub struct Browsers {
 
 struct Shared {
     snapshot: RwLock<Option<Snapshot>>,
+    /// Every executable of the protected apps.
+    protected: RwLock<Vec<PathBuf>>,
     asks: Mutex<Sender<Ask>>,
     wake: Box<dyn Fn() + Send + Sync>,
 }
@@ -37,6 +40,7 @@ impl Browsers {
         let (send, asks) = mpsc::channel();
         let shared = Arc::new(Shared {
             snapshot: RwLock::new(None),
+            protected: RwLock::new(Vec::new()),
             asks: Mutex::new(send),
             wake: Box::new(wake),
         });
@@ -58,6 +62,16 @@ impl Browsers {
             .unwrap_or_else(PoisonError::into_inner);
         if current.as_ref() != Some(&new) {
             *current = Some(new);
+        }
+        drop(current);
+        let images: Vec<PathBuf> = config.map_or_else(Vec::new, |c| c.images().cloned().collect());
+        let mut protected = self
+            .shared
+            .protected
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        if *protected != images {
+            *protected = images;
         }
     }
 
@@ -88,6 +102,14 @@ impl Desk for Shared {
         replied
             .recv_timeout(PATIENCE)
             .unwrap_or_else(|_| Err(t!("Argus did not answer in time").into()))
+    }
+
+    fn protects(&self, image: &Path) -> bool {
+        self.protected
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .any(|known| same_image(known, image))
     }
 
     fn off_here(&self, domain: &str, browser: &str) {
@@ -131,6 +153,29 @@ mod tests {
         assert_eq!(site.domain, "github.com");
         reply.send(Err("no".into())).unwrap();
         assert_eq!(asking.join().unwrap(), Err("no".into()));
+    }
+
+    #[test]
+    fn a_browser_counts_as_protected_if_an_app_covers_it() {
+        let browsers = Browsers::new(|| {});
+        let config = Config::parse(
+            r#"
+            [tunnel]
+            interface = "wg0"
+            [[app]]
+            name = "Firefox"
+            path = 'C:\Program Files\Mozilla Firefox\firefox.exe'
+            "#,
+        )
+        .unwrap();
+        browsers.publish(&AgentState::stopped(), Some(&config));
+        let desk = &browsers.shared;
+        assert!(desk.protects(Path::new(r"c:\program files\mozilla firefox\FIREFOX.EXE")));
+        assert!(!desk.protects(Path::new(
+            r"C:\Program Files\Google\Chrome\Application\chrome.exe"
+        )));
+        browsers.publish(&AgentState::stopped(), None);
+        assert!(!desk.protects(Path::new(r"C:\Program Files\Mozilla Firefox\firefox.exe")));
     }
 
     #[test]

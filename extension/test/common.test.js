@@ -49,6 +49,15 @@ test("a site opens only at its exits, and only while the exit is known", () => {
   assert.ok(!A.isClosed("open") && !A.isClosed("off_here") && !A.isClosed("free"));
 });
 
+test("a browser that Argus does not protect is named", () => {
+  const seen = (browser) => store({ ...agent(NL), browser });
+  assert.strictEqual(A.unprotectedBrowser(seen({ name: "chrome.exe", protected: false })), "chrome.exe");
+  assert.strictEqual(A.unprotectedBrowser(seen({ name: "firefox.exe", protected: true })), null);
+  // An older Argus does not say, and without Argus nothing is known.
+  assert.strictEqual(A.unprotectedBrowser(seen(undefined)), null);
+  assert.strictEqual(A.unprotectedBrowser(store(null)), null);
+});
+
 test("rules from the last contact close sites while Argus is away", () => {
   const away = { enabled: true, link: { connected: false, agent: null }, known: { sites: [github] } };
   assert.deepStrictEqual(A.knownSites(away), [github]);

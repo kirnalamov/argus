@@ -560,12 +560,23 @@ desktop. `extension/register-host.ps1` names the host in the registry of the use
 **What crosses it.** The host sends `watch` and gets a `Snapshot` on every change, and
 the same one again every 10 seconds so that a gone host is noticed: the status, the
 route, the exit, whether the exit is checked and in use (only in `Protected` and
-`Locked`), the rules, and the exits a new rule may offer. A request can only add a rule,
-which closes a site and opens nothing, or put into the journal that a rule was switched
-off in one browser. A new rule goes to the dashboard, which saves it like any other
+`Locked`), the rules, the exits a new rule may offer, and the browser. A request can
+add a rule or narrow one, or put into the journal that a rule was switched off in one
+browser. Any program of the user can start the host, so a request never opens more:
+it may not allow an exit that a rule covering the same domain does not allow, nor stop
+covering subdomains; widening a rule is left to the settings of Argus
+(`browser::add_site`). A new rule goes to the dashboard, which saves it like any other
 change; the dashboard publishes the snapshot on every turn, also while its window is
 hidden. The pipe needs administrator rights, so without them, and in previews, there is
 none.
+
+**Which browser asks.** The exit of Argus is the browser's only if the browser goes
+through the tunnel too. For each connection Argus walks up from the host to the first
+process that is not `cmd.exe` (Chromium starts hosts through it, Firefox directly) and
+says in the snapshot whether that executable is one of the protected apps. If it is not,
+the popup and the page of a closed site warn that the browser may go past the tunnel.
+Sites still open at a fitting exit: with a tunnel for the whole system the browser goes
+through it without being a protected app, and Argus cannot tell that case apart.
 
 **In the browser.** `declarativeNetRequest` closes a site: its pages are redirected to
 `blocked.html` with the address after `#`, and everything else is blocked. The rules

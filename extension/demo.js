@@ -28,6 +28,10 @@ globalThis.ArgusDemo = function (name) {
     checking: { ...base, link: { connected: true, agent: agent(NL, "checking"), problem: null } },
     off: { ...base, link: { connected: false, agent: null, problem: "not_running" } },
     nohost: { ...base, link: { connected: false, agent: null, problem: { host: "Specified native messaging host not found." } } },
+    unprotected: {
+      ...base,
+      link: { connected: true, agent: { ...agent(NL), browser: { name: "chrome.exe", protected: false } }, problem: null },
+    },
     disabled: { ...base, enabled: false, link: { connected: true, agent: agent(NL), problem: null } },
     empty: { enabled: true, link: { connected: true, agent: { ...agent(NL), sites: [] }, problem: null } },
   };

@@ -1213,6 +1213,44 @@ fn snapshot() -> Result<Vec<(ProcessId, ProcessId)>> {
         .collect())
 }
 
+/// The executables of the processes that started `pid`, nearest first, at most `depth`
+/// of them. A parent that was created after its child holds a reused number, which
+/// ends the chain, and so does one that cannot be read.
+pub fn ancestor_images(pid: ProcessId, depth: usize) -> Vec<PathBuf> {
+    let Ok(all) = snapshot() else {
+        return Vec::new();
+    };
+    let created = |pid| {
+        open_process(pid, PROCESS_QUERY_LIMITED_INFORMATION)
+            .ok()
+            .flatten()
+    };
+    let mut images = Vec::new();
+    let mut child_created = created(pid).as_ref().and_then(created_at);
+    let mut child = pid;
+    for _ in 0..depth {
+        let Some(&(_, parent)) = all.iter().find(|(pid, _)| *pid == child) else {
+            break;
+        };
+        let Some(handle) = (parent != 0).then(|| created(parent)).flatten() else {
+            break;
+        };
+        let parent_created = created_at(&handle);
+        if let (Some(parent), Some(child)) = (parent_created, child_created)
+            && parent > child
+        {
+            break;
+        }
+        let Ok(image) = image_path(&handle) else {
+            break;
+        };
+        images.push(image);
+        child = parent;
+        child_created = parent_created;
+    }
+    images
+}
+
 /// Processes of the interpreter `runtime` that run `script`.
 pub fn running_script(runtime: &Path, script: &Path) -> Vec<ProcessId> {
     let Some(name) = runtime

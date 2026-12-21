@@ -581,7 +581,7 @@ impl Dashboard {
             return Err(t!("Argus has no settings yet. Open Argus and set it up first").into());
         };
         let domain = rule.domain.clone();
-        crate::browser::add_site(&mut config, rule);
+        crate::browser::add_site(&mut config, rule)?;
         self.commit(config);
         match &self.error {
             Some(error) => Err(error.clone()),

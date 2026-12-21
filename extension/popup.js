@@ -80,7 +80,8 @@ function render() {
   const sites = A.knownSites(store);
 
   // The power button and what it says.
-  const tone = !enabled ? "grey" : !agent ? "red" : agent.exit_known ? "green" : "amber";
+  const unprotected = enabled ? A.unprotectedBrowser(store) : null;
+  const tone = !enabled ? "grey" : !agent ? "red" : agent.exit_known && !unprotected ? "green" : "amber";
   const power = $("power");
   power.dataset.tone = tone;
   power.setAttribute("aria-pressed", String(enabled));
@@ -98,6 +99,10 @@ function render() {
     note = [A.countryName(agent.exit.country), A.routeText(agent.route)].filter(Boolean).join(" · ");
   } else note = A.holdText(store);
   $("power-note").textContent = note;
+
+  const warning = $("unprotected");
+  warning.hidden = !unprotected;
+  if (unprotected) warning.textContent = t("browserUnprotected", [unprotected]);
 
   // Without Argus.
   const panel = $("no-argus");
@@ -188,7 +193,7 @@ function renderSite(sites, enabled, agent) {
   text.append(need);
   row.append(switchFor(site, verdict !== "off_here", !enabled));
 
-  const words = {
+  let words = {
     open: ["green", "siteOpen"],
     wrong: ["amber", "siteWrong"],
     checking: ["amber", "siteChecking"],
@@ -196,10 +201,11 @@ function renderSite(sites, enabled, agent) {
     off_here: ["muted", "siteOffHere"],
     free: ["muted", "siteFree"],
   }[verdict];
+  if (verdict === "open" && A.unprotectedBrowser(store)) words = ["amber", "siteOpenUnprotected"];
   card.dataset.tone = words[0] === "muted" ? "" : words[0];
   const line = element("span", "card-verdict");
   line.dataset.tone = words[0];
-  if (verdict === "open") {
+  if (words[1] === "siteOpen") {
     line.insertAdjacentHTML(
       "beforeend",
       '<svg aria-hidden="true" width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m3 7.5 2.5 2.5L11 4.5"/></svg>',

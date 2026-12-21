@@ -277,5 +277,14 @@
   },
   "openSite": {
     "message": "Open $1"
+  },
+  "browserUnprotected": {
+    "message": "$1 is not among the apps Argus protects. Unless the tunnel covers the whole system, sites may see your real address even when the exit fits. Add the browser in Argus."
+  },
+  "siteOpenUnprotected": {
+    "message": "The exit of Argus fits, but the browser is not protected"
+  },
+  "blockedUnprotected": {
+    "message": "Even at the right exit this browser may go past the tunnel: $1 is not among the apps Argus protects."
   }
 }

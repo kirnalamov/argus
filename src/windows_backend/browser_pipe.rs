@@ -8,6 +8,7 @@ use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::windows::io::{AsRawHandle, OwnedHandle};
 use std::os::windows::process::CommandExt;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, Once};
 use std::time::{Duration, Instant};
 
@@ -17,9 +18,11 @@ use windows_sys::Win32::System::Threading::{
 };
 
 use super::pipe::{Connect, connect};
-use super::process::{desktop_user_sid, open_process, process_image, process_user};
+use super::process::{
+    ancestor_images, desktop_user_sid, open_process, process_image, process_user,
+};
 use crate::browser::{
-    self, Desk, Duplex, HostSystem, PipeReply, PipeRequest, Problem, Snapshot, line_of,
+    self, BrowserSeen, Desk, Duplex, HostSystem, PipeReply, PipeRequest, Problem, Snapshot, line_of,
 };
 use crate::config::same_image;
 use crate::lang::{self, Language};
@@ -56,17 +59,20 @@ fn answer(pipe: OwnedHandle) {
     let reply = |error: Option<String>| {
         let _ = (&pipe).write_all(line_of(&PipeReply { error }).as_bytes());
     };
-    if let Err(text) = check_client(&pipe) {
-        log::warn!(
-            "{}",
-            tf!(
-                "a program asked for the state of Argus in the name of the browser extension and was refused: {text}",
-                text
-            )
-        );
-        reply(Some(text));
-        return;
-    }
+    let browser = match check_client(&pipe) {
+        Ok(browser) => browser,
+        Err(text) => {
+            log::warn!(
+                "{}",
+                tf!(
+                    "a program asked for the state of Argus in the name of the browser extension and was refused: {text}",
+                    text
+                )
+            );
+            reply(Some(text));
+            return;
+        }
+    };
     let Some(desk) = super::lock(&DESK).clone() else {
         return;
     };
@@ -78,7 +84,7 @@ fn answer(pipe: OwnedHandle) {
         return;
     }
     match serde_json::from_str::<PipeRequest>(&line) {
-        Ok(PipeRequest::Watch) => watch(&*desk, &pipe),
+        Ok(PipeRequest::Watch) => watch(&*desk, &pipe, browser.as_ref()),
         Ok(PipeRequest::AddSite(site)) => reply(desk.add_site(site).err()),
         Ok(PipeRequest::OffHere { domain, browser }) => {
             desk.off_here(&domain, &browser);
@@ -88,14 +94,22 @@ fn answer(pipe: OwnedHandle) {
     }
 }
 
-/// Sends every new state until the host goes.
-fn watch(desk: &dyn Desk, mut pipe: &File) {
+/// Sends every new state until the host goes, with whether `browser` is protected.
+fn watch(desk: &dyn Desk, mut pipe: &File, browser: Option<&PathBuf>) {
     let mut last: Option<Snapshot> = None;
     let mut sent = Instant::now();
     loop {
-        if let Some(snapshot) = desk.snapshot()
-            && (last.as_ref() != Some(&snapshot) || sent.elapsed() > AGAIN)
-        {
+        if let Some(mut snapshot) = desk.snapshot() {
+            snapshot.browser = browser.map(|image| BrowserSeen {
+                name: image
+                    .file_name()
+                    .map_or_else(String::new, |name| name.to_string_lossy().into_owned()),
+                protected: desk.protects(image),
+            });
+            if last.as_ref() == Some(&snapshot) && sent.elapsed() <= AGAIN {
+                std::thread::sleep(LOOK);
+                continue;
+            }
             if pipe.write_all(line_of(&snapshot).as_bytes()).is_err() {
                 return;
             }
@@ -106,8 +120,9 @@ fn watch(desk: &dyn Desk, mut pipe: &File) {
     }
 }
 
-/// The host is Argus.exe itself, run by the user of the desktop.
-fn check_client(pipe: &File) -> Result<(), String> {
+/// The host is Argus.exe itself, run by the user of the desktop. Returns the browser
+/// that started it, if it can be found.
+fn check_client(pipe: &File) -> Result<Option<PathBuf>, String> {
     let mut pid = 0;
     // SAFETY: a connected pipe and a valid out pointer.
     if unsafe { GetNamedPipeClientProcessId(pipe.as_raw_handle(), &raw mut pid) } == 0 {
@@ -125,7 +140,9 @@ fn check_client(pipe: &File) -> Result<(), String> {
     if desktop_user_sid().is_ok_and(|desktop| desktop != user) {
         return Err(t!("the browser runs as another user").into());
     }
-    Ok(())
+    // Chromium: browser, cmd.exe, host. Firefox: browser, host.
+    let ancestors = ancestor_images(pid, 3);
+    Ok(browser::browser_of(&ancestors).cloned())
 }
 
 /// If a browser started this program as the host of the extension, passes messages

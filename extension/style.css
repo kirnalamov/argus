@@ -227,6 +227,17 @@ h1, .title { font-family: Geologica, "Segoe UI", sans-serif; }
 .row-detail { color: var(--muted); font-size: 12px; }
 .row-detail .closed { color: var(--amber); }
 
+.warning {
+  flex: none;
+  margin: 0;
+  padding: 10px 14px;
+  border-radius: 14px;
+  background: rgba(240, 182, 78, 0.08);
+  border: 1px solid rgba(240, 182, 78, 0.55);
+  color: var(--soft);
+  font-size: 12px;
+  line-height: 16px;
+}
 .note { margin: 0; color: var(--muted); font-size: 12px; line-height: 16px; }
 .empty { margin: 0; padding: 14px; border-radius: 16px; background: var(--panel); border: 1px solid var(--panel-line); color: var(--soft); }
 
