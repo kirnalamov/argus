@@ -560,9 +560,9 @@ desktop. `extension/register-host.ps1` names the host in the registry of the use
 **What crosses it.** The host sends `watch` and gets a `Snapshot` on every change, and
 the same one again every 10 seconds so that a gone host is noticed: the status, the
 route, the exit, whether the exit is checked and in use (only in `Protected` and
-`Locked`), the rules, the exits a new rule may offer, and the browser. A request can
-add a rule or narrow one, or put into the journal that a rule was switched off in one
-browser. Any program of the user can start the host, so a request never opens more:
+`Locked`), the rules, the exits a new rule may offer, the browser, and the language
+Argus shows, which the extension speaks too. A request can add a rule or narrow one, or
+put into the journal that a rule was switched off in one browser. Any program of the user can start the host, so a request never opens more:
 it may not allow an exit that a rule covering the same domain does not allow, nor stop
 covering subdomains; widening a rule is left to the settings of Argus
 (`browser::add_site`). A new rule goes to the dashboard, which saves it like any other

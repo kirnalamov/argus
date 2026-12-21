@@ -130,18 +130,65 @@
     }
   }
 
-  function message(key, substitutions) {
-    // Pages opened without a browser for a look at the design bring their own texts.
-    const own = root.ArgusMessages;
-    if (own) {
-      const text = own[key] ? own[key].message : key;
-      return text.replace(/\$(\d)/g, (_, n) => (substitutions || [])[n - 1] ?? "");
+  /** The languages that `_locales` has. */
+  const LANGUAGES = ["en", "ru"];
+
+  /**
+   * The language for the texts: the one Argus shows, else the one it showed last, else
+   * null for the browser's own. The browser's language cannot be switched at runtime,
+   * so another one is loaded from `_locales` by hand.
+   */
+  function pickLanguage(store) {
+    const given = store && store.link && store.link.connected && store.link.agent && store.link.agent.language;
+    const chosen = [given, store && store.language].find((code) => LANGUAGES.includes(code));
+    return chosen || null;
+  }
+
+  /** A text of `messages.json`, with `$1`, `$2` filled in as the browser does. */
+  function fill(table, key, substitutions) {
+    const entry = table[key];
+    if (!entry) return null;
+    const values = substitutions === undefined ? [] : [].concat(substitutions);
+    return entry.message.replace(/\$(\$|\d)/g, (_, n) => (n === "$" ? "$" : String(values[n - 1] ?? "")));
+  }
+
+  /** Texts loaded by hand: `{ lang, table }`, or null for the browser's own. */
+  let loaded = null;
+  /** The language asked for last: a slower load of another one is dropped. */
+  let wanted = null;
+
+  /**
+   * Loads the texts of a language from `_locales`; null goes back to the browser's.
+   * Says whether the texts changed. If they cannot be read, the old ones stay.
+   */
+  async function useLanguage(code) {
+    wanted = LANGUAGES.includes(code) ? code : null;
+    if (!wanted) {
+      const changed = loaded !== null;
+      loaded = null;
+      return changed;
     }
+    if (loaded && loaded.lang === code) return false;
+    const path = `_locales/${code}/messages.json`;
+    const url = api && api.runtime && api.runtime.getURL ? api.runtime.getURL(path) : path;
+    try {
+      const table = await (await root.fetch(url)).json();
+      if (wanted !== code) return false;
+      loaded = { lang: code, table };
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function message(key, substitutions) {
+    const own = loaded ? fill(loaded.table, key, substitutions) : null;
+    if (own !== null) return own;
     return (api && api.i18n && api.i18n.getMessage(key, substitutions)) || key;
   }
 
   function language() {
-    if (root.ArgusMessages) return root.ArgusMessages.lang.message;
+    if (loaded) return loaded.lang;
     return (api && api.i18n && api.i18n.getUILanguage()) || "en";
   }
 
@@ -224,7 +271,12 @@
     blockRules,
     baseDomain,
     hostOf,
+    LANGUAGES,
+    pickLanguage,
+    fill,
+    useLanguage,
     message,
+    language,
     countryName,
     flag,
     routeText,

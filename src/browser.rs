@@ -51,6 +51,10 @@ pub struct Snapshot {
     /// The browser that asks, filled in for each connection of the pipe.
     #[serde(default)]
     pub browser: Option<BrowserSeen>,
+    /// The language Argus shows, such as `ru`: the extension speaks it too, whatever
+    /// the language of the browser. Empty from an Argus that does not say.
+    #[serde(default)]
+    pub language: String,
 }
 
 /// The browser whose extension asks, as Argus sees it.
@@ -184,6 +188,7 @@ pub fn snapshot(state: &AgentState, config: Option<&Config>) -> Snapshot {
         sites: rules.iter().map(Site::from).collect(),
         exits,
         browser: None,
+        language: crate::lang::current().code().into(),
     }
 }
 
@@ -656,6 +661,19 @@ mod tests {
             Some(&PathBuf::from(firefox))
         );
         assert_eq!(browser_of(&chain(&[cmd])), None);
+    }
+
+    #[test]
+    fn the_extension_learns_the_language_of_argus() {
+        use crate::lang::{Language, with};
+        for language in Language::ALL {
+            let snapshot = with(language, || snapshot(&protected(), None));
+            assert_eq!(snapshot.language, language.code());
+        }
+        let text = with(Language::Russian, || {
+            serde_json::to_string(&snapshot(&protected(), None))
+        });
+        assert!(text.unwrap().contains(r#""language":"ru""#));
     }
 
     #[test]

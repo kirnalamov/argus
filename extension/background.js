@@ -74,10 +74,14 @@ async function setLink(link) {
   if (text === lastLink) return;
   lastLink = text;
   const change = { link };
+  // The language Argus shows, kept so that pages open in it before Argus answers.
+  if (link.agent && A.LANGUAGES.includes(link.agent.language)) change.language = link.agent.language;
   if (link.agent) {
     change.known = { sites: link.agent.sites, exits: link.agent.exits, at: Date.now() };
   }
+  // First of all the state, so that an older one never lands on a newer one.
   await api.storage.local.set(change);
+  if (change.language) await A.useLanguage(change.language);
 }
 
 /** Sends a request to Argus and resolves to an error text, or null on success. */
@@ -168,6 +172,9 @@ api.alarms.create("argus-link", { periodInMinutes: 1 });
 api.alarms.onAlarm.addListener(() => connect());
 api.runtime.onStartup.addListener(() => connect());
 api.runtime.onInstalled.addListener(() => connect());
+
+// Errors are told in the language Argus showed last until it answers again.
+api.storage.local.get("language").then(({ language }) => A.useLanguage(language));
 
 // What was stored before is history: until the host answers, nothing is known, and
 // the sites with rules stay closed.

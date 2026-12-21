@@ -12,6 +12,7 @@ const original = DEMO ? "https://figma.com/files" : location.hash.slice(1);
 const host = A.hostOf(original);
 
 let store = {};
+let translated = false;
 
 function setFlag(box, country) {
   box.replaceChildren(A.flag(country, 20));
@@ -104,7 +105,13 @@ function renderNoRule() {
 }
 
 async function load() {
-  if (!DEMO) store = await api.storage.local.get(["enabled", "offHere", "link", "known"]);
+  if (!DEMO) store = await api.storage.local.get(["enabled", "offHere", "link", "known", "language"]);
+  // The language of Argus, not of the browser; the texts follow when it changes.
+  if ((await A.useLanguage(A.pickLanguage(store))) || !translated) {
+    translated = true;
+    for (const node of document.querySelectorAll("[data-i18n]")) node.textContent = t(node.dataset.i18n);
+    document.documentElement.lang = t("lang");
+  }
   render();
 }
 
@@ -117,12 +124,7 @@ async function switchOff() {
 }
 
 async function start() {
-  if (DEMO) {
-    globalThis.ArgusMessages = await (await fetch("_locales/ru/messages.json")).json();
-    store = globalThis.ArgusDemo(DEMO);
-  }
-  for (const node of document.querySelectorAll("[data-i18n]")) node.textContent = t(node.dataset.i18n);
-  document.documentElement.lang = t("lang");
+  if (DEMO) store = globalThis.ArgusDemo(DEMO);
   $("open-argus").addEventListener("click", () => {
     if (!DEMO) api.runtime.sendMessage({ type: "open_argus" });
   });

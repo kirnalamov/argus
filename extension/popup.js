@@ -11,6 +11,7 @@ const DEMO = !(api && api.storage) ? new URLSearchParams(location.search).get("d
 
 let store = {};
 let host = null;
+let translated = false;
 let exitsInForm = [];
 
 function element(tag, className, text) {
@@ -341,7 +342,16 @@ async function submit(event) {
 // Start.
 
 async function load() {
-  if (!DEMO) store = await api.storage.local.get(["enabled", "offHere", "link", "known"]);
+  if (!DEMO) store = await api.storage.local.get(["enabled", "offHere", "link", "known", "language"]);
+  // The language of Argus, not of the browser; the texts follow when it changes.
+  if ((await A.useLanguage(A.pickLanguage(store))) || !translated) {
+    translated = true;
+    translateStatic();
+    if (!$("add-view").hidden) {
+      renderScope();
+      renderExits();
+    }
+  }
   render();
 }
 
@@ -356,11 +366,7 @@ async function currentHost() {
 }
 
 async function start() {
-  if (DEMO) {
-    globalThis.ArgusMessages = await (await fetch("_locales/ru/messages.json")).json();
-    store = globalThis.ArgusDemo(DEMO);
-  }
-  translateStatic();
+  if (DEMO) store = globalThis.ArgusDemo(DEMO);
   host = await currentHost();
   $("power").addEventListener("click", () => save({ enabled: store.enabled === false }));
   $("open-argus").addEventListener("click", () => send({ type: "open_argus" }));

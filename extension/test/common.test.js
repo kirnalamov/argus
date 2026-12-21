@@ -49,6 +49,55 @@ test("a site opens only at its exits, and only while the exit is known", () => {
   assert.ok(!A.isClosed("open") && !A.isClosed("off_here") && !A.isClosed("free"));
 });
 
+test("the texts are in the language of Argus, then in its last one, then in the browser's", () => {
+  const says = (language) => ({ ...agent(NL), language });
+  assert.strictEqual(A.pickLanguage(store(says("ru"))), "ru");
+  assert.strictEqual(A.pickLanguage(store(says("en"), { language: "ru" })), "en");
+  assert.strictEqual(A.pickLanguage(store(null, { language: "ru" })), "ru");
+  // An older Argus does not say, and a newer one may know a language we do not have.
+  assert.strictEqual(A.pickLanguage(store(agent(NL))), null);
+  assert.strictEqual(A.pickLanguage(store(says("de"), { language: "ru" })), "ru");
+  assert.strictEqual(A.pickLanguage({}), null);
+});
+
+test("every language has a folder, and its texts are filled in like the browser does", async (t) => {
+  const locales = path.join(__dirname, "..", "_locales");
+  assert.deepStrictEqual(fs.readdirSync(locales).sort(), [...A.LANGUAGES].sort());
+  const table = (code) => JSON.parse(fs.readFileSync(path.join(locales, code, "messages.json"), "utf8"));
+  const wait = {};
+  t.mock.method(globalThis, "fetch", async (url) => {
+    const code = url.split("/")[1];
+    if (wait[code]) await wait[code];
+    return { json: async () => table(code) };
+  });
+  t.after(() => A.useLanguage(null));
+
+  for (const code of A.LANGUAGES) {
+    assert.ok(await A.useLanguage(code));
+    assert.ok(!(await A.useLanguage(code)), "nothing changes the second time");
+    assert.strictEqual(A.language(), code);
+    const expected = table(code).rulesCount.message.replace("$1", "3").replace("$2", "4");
+    assert.strictEqual(A.message("rulesCount", ["3", "4"]), expected);
+  }
+
+  // A slow load of a language that is no longer wanted does not win.
+  await A.useLanguage(null);
+  let release;
+  wait.en = new Promise((resolve) => (release = resolve));
+  const slow = A.useLanguage("en");
+  await A.useLanguage("ru");
+  release();
+  assert.strictEqual(await slow, false);
+  assert.strictEqual(A.language(), "ru");
+
+  // Texts that cannot be read leave the old ones, and null means the browser's.
+  globalThis.fetch.mock.mockImplementation(async () => Promise.reject(new Error("gone")));
+  assert.strictEqual(await A.useLanguage("en"), false);
+  assert.strictEqual(A.language(), "ru");
+  assert.ok(await A.useLanguage(null));
+  assert.strictEqual(A.message("rulesCount"), "rulesCount");
+});
+
 test("a browser that Argus does not protect is named", () => {
   const seen = (browser) => store({ ...agent(NL), browser });
   assert.strictEqual(A.unprotectedBrowser(seen({ name: "chrome.exe", protected: false })), "chrome.exe");

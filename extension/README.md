@@ -70,6 +70,14 @@ The protocol is in `src/browser.rs`. Tests of the shared logic:
 node --test extension/test/common.test.js
 ```
 
+## Language
+
+The popup and the page of a closed site speak the language Argus shows, which comes with
+its state, and remember it for the time Argus cannot be reached. Until Argus has answered
+once, they speak the language of the browser, as the entry in `chrome://extensions`
+always does. A new language needs a folder in `_locales` and its code in `LANGUAGES` in
+`common.js`.
+
 ## Limits
 
 - The extension trusts the exit of Argus. That is the browser's exit only if the

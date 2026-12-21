@@ -20,6 +20,7 @@ globalThis.ArgusDemo = function (name) {
     exit_known: status === "protected",
     sites,
     exits: [NL, DE],
+    language: new URLSearchParams(location.search).get("lang") || "ru",
   });
   const base = { enabled: true, offHere: { "notion.so": true }, known: { sites, exits: [NL, DE] } };
   const states = {
