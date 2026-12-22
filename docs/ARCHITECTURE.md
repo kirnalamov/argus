@@ -39,6 +39,7 @@ src/
   config/site.rs              rules for sites, which the browser extension enforces
   backend.rs                  SecurityBackend trait, secure_launch()
   browser.rs                  the browser extension: what it learns, the native messaging host
+  browser/change.rs           what a change of a site rule opens, and so whether to ask
   console.rs                  from a terminal command to the program it really runs
   supervisor.rs               the state machine below
   verify.rs                   exit check against [verification]
@@ -83,7 +84,7 @@ src/
   gui/setup.rs                the window for installing, updating and removing
   gui/updates.rs              the daily check for a newer version, and its installation
   gui/tips.rs                 cards that tell what Argus can do, and where
-  gui/browser.rs              the state for the browser extension, and the rules it adds
+  gui/browser.rs              the state for the browser extension, and the rules it changes
   gui/fonts.rs                Geologica and Golos Text, built in
   gui/related.rs              the other executables of an app: services, workers, updaters
   gui/draft.rs                connection settings while they are being edited
@@ -584,15 +585,29 @@ running one; they have nothing to restore.
 **What crosses it.** The host sends `watch` and gets a `Snapshot` on every change, and
 the same one again every 10 seconds so that a gone host is noticed: the status, the
 route, the exit, whether the exit is checked and in use (only in `Protected` and
-`Locked`), the rules, the exits a new rule may offer, the browser, and the language
-Argus shows, which the extension speaks too. A request can add a rule or narrow one, or
-put into the journal that a rule was switched off in one browser. Any program of the user can start the host, so a request never opens more:
-it may not allow an exit that a rule covering the same domain does not allow, nor stop
-covering subdomains; widening a rule is left to the settings of Argus
-(`browser::add_site`). A new rule goes to the dashboard, which saves it like any other
-change; the dashboard publishes the snapshot on every turn, also while its window is
-hidden. The pipe needs administrator rights, so without them, and in previews, there is
-none.
+`Locked`) and when it was last confirmed, the rules, the exits a rule may offer, the
+browser, and the language Argus shows, which the extension speaks too. The exits offered
+are the current one, those in the rules of apps and sites, and up to eight others that
+were in use since Argus started, with the time each went out of use. A request can add,
+change or delete a rule, or put into the journal that a rule was switched off in one
+browser. The dashboard saves a change like any other; it publishes the snapshot on every
+turn, also while its window is hidden. The pipe needs administrator rights, so without
+them, and in previews, there is none.
+
+**Who may change a rule.** Any program of the user can start the host and ask in the name
+of the extension, so by itself a request may only close more. `browser/change.rs`
+compares all rules before and after: for every domain that a rule names, and for the
+names below it, whether the host could open at an exit at which it stays closed now. That
+covers a new exit, subdomains left out, a rule moved to another domain or deleted, and a
+rule below another one. If nothing opens, the change is saved at once. Otherwise the
+window of Argus comes up and asks: it names the site, the rule now and afterwards, and
+the browser. That window runs with administrator rights, so programs of the user cannot
+click in it. A closed window, no answer in 2 minutes, or rules that changed meanwhile
+count as no. There is one question at a time, and after a refusal none for 5 seconds,
+twice as long after every further refusal in a row, up to 10 minutes. While the user is
+asked, the host tells the extension so, and the extension waits longer than Argus does
+(150 seconds). What was asked is kept in its storage, since the popup closes as soon as
+the user turns to Argus.
 
 **Which browser asks.** The exit of Argus is the browser's only if the browser goes
 through the tunnel too. For each connection Argus walks up from the host to the first
@@ -606,7 +621,9 @@ through it without being a protected app, and Argus cannot tell that case apart.
 `blocked.html` with the address after `#`, and everything else is blocked. The rules
 are dynamic, so they outlast a restart of the browser; until the host answers again,
 the background counts Argus as unreachable and the sites as closed. A site is closed at
-a wrong exit, while the exit is not known, and while Argus cannot be reached. Tabs that
+a wrong exit, while the exit is not known, and while Argus cannot be reached. The most
+specific rule decides, so a site that may open gets an `allow` rule of a higher priority
+if a wider rule closes the domain above it. Tabs that
 are already open on it are moved to the same page. Switching a rule off in one browser,
 or the whole extension, is kept in that browser's storage.
 

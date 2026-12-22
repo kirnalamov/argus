@@ -9,7 +9,7 @@ mod save;
 mod site;
 mod versioned;
 
-pub use site::{SiteRule, normalize_domain};
+pub use site::{SiteRule, normalize_domain, rule_for};
 pub use versioned::{FirewallApp, Home, is_other_version, may_still_start, newer_version};
 
 pub use package::{

@@ -64,8 +64,14 @@ pub fn serve(desk: Arc<dyn Desk>) {
 
 fn answer(pipe: OwnedHandle) {
     let pipe = File::from(pipe);
+    let write = |reply: PipeReply| {
+        let _ = (&pipe).write_all(line_of(&reply).as_bytes());
+    };
     let reply = |error: Option<String>| {
-        let _ = (&pipe).write_all(line_of(&PipeReply { error }).as_bytes());
+        write(PipeReply {
+            error,
+            asking: false,
+        });
     };
     let browser = match check_client(&pipe) {
         Ok(browser) => browser,
@@ -91,7 +97,16 @@ fn answer(pipe: OwnedHandle) {
     }
     match serde_json::from_str::<PipeRequest>(&line) {
         Ok(PipeRequest::Watch) => watch(&*desk, &pipe, browser.as_ref()),
-        Ok(PipeRequest::AddSite(site)) => reply(desk.add_site(site).err()),
+        Ok(PipeRequest::ChangeSite(change)) => {
+            let mut asking = || {
+                write(PipeReply {
+                    error: None,
+                    asking: true,
+                });
+            };
+            let result = desk.change_site(change, browser.as_deref(), &mut asking);
+            reply(result.err());
+        }
         Ok(PipeRequest::OffHere { domain, browser }) => {
             desk.off_here(&domain, &browser);
             reply(None);

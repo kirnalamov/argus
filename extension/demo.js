@@ -3,9 +3,12 @@
 "use strict";
 
 globalThis.ArgusDemo = function (name) {
+  const now = Math.floor(Date.now() / 1000);
   const language = new URLSearchParams(location.search).get("lang") || "ru";
   const NL = { ip: "203.0.113.7", country: "NL" };
   const DE = { ip: "198.51.100.24", country: "DE" };
+  /** One number away from NL, as a typing error makes it. */
+  const TYPO = { ip: "203.0.113.17", country: null };
   const sites = [
     { domain: "github.com", subdomains: true, exits: [NL] },
     { domain: "figma.com", subdomains: true, exits: [DE] },
@@ -19,8 +22,9 @@ globalThis.ArgusDemo = function (name) {
     route: { kind: "tunnel", name: "wg0" },
     exit,
     exit_known: status === "protected",
+    exit_checked: now - 125,
     sites,
-    exits: [NL, DE],
+    exits: [NL, { ...DE, seen: now - 3 * 3600 - 60 }],
     language,
   });
   const base = { enabled: true, language, offHere: { "notion.so": true }, known: { sites, exits: [NL, DE] } };
@@ -43,7 +47,40 @@ globalThis.ArgusDemo = function (name) {
       link: { connected: true, agent: { ...agent(NL), browser: { name: "chrome.exe", protected: false } }, problem: null },
     },
     disabled: { ...base, enabled: false, link: { connected: true, agent: agent(NL), problem: null } },
+    typo: {
+      ...base,
+      link: {
+        connected: true,
+        agent: {
+          ...agent(NL),
+          sites: [{ ...sites[0], exits: [TYPO] }, ...sites.slice(1)],
+          exits: [NL, { ...DE, seen: now - 3 * 3600 - 60 }, TYPO],
+        },
+        problem: null,
+      },
+    },
     empty: { enabled: true, link: { connected: true, agent: { ...agent(NL), sites: [] }, problem: null } },
   };
+  // The form of a rule, on top of the state with the right exit.
+  const wider = { domain: "github.com", subdomains: true, exits: [NL, DE] };
+  const edit = (state, error) => ({ edit: { change: { old: "github.com", new: wider }, state, error } });
+  Object.assign(states, {
+    add: states.open,
+    edit: states.open,
+    edit_typo: states.typo,
+    delete: states.open,
+    asking: { ...states.open, ...edit("asking", null) },
+    failed: {
+      ...states.open,
+      ...edit("failed", language === "ru" ? "в окне Argus отказали" : "refused in the window of Argus"),
+    },
+  });
   return structuredClone(states[name] || states.open);
+};
+
+/** Opens the part of the popup that a state is about. */
+globalThis.ArgusDemo.show = function (name, popup) {
+  if (name === "add") popup.openForm(null);
+  if (["edit", "edit_typo", "delete"].includes(name)) popup.openForm(popup.sites()[0]);
+  if (name === "delete") popup.askToDelete(true);
 };

@@ -8,6 +8,7 @@ mod overview;
 mod processes;
 mod quit;
 mod settings;
+mod site_question;
 mod update;
 mod usage;
 mod weak;
@@ -335,6 +336,7 @@ impl Dashboard {
                 self.head.turn(&ctx, look);
                 self.show_tips(&ctx);
                 self.show_app_processes(&ctx, &state);
+                self.show_site_question(&ctx);
                 self.show_quit(&ctx, &state);
             }
         }

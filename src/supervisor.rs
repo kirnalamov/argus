@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Condvar, Mutex, PoisonError, RwLock};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use crate::backend::{
     BackendError, BackendEvent, ClosedConnection, ConsoleLaunch, FilterPolicy, ImageRules,
@@ -279,6 +279,8 @@ pub struct AgentState {
     pub status: Status,
     pub path: Option<SecurePath>,
     pub exit: Option<ExitLocation>,
+    /// When `exit` was last confirmed.
+    pub exit_checked: Option<SystemTime>,
     /// The location that time zone and region currently match.
     pub synced: Option<ExitLocation>,
     pub lock_mode: bool,
@@ -293,6 +295,7 @@ impl AgentState {
             status: Status::Stopped,
             path: None,
             exit: None,
+            exit_checked: None,
             synced: None,
             lock_mode: false,
             latency: None,
@@ -536,6 +539,7 @@ struct Supervisor {
     /// The only check whose result still counts.
     current_check: Option<u64>,
     last_check: Option<Instant>,
+    exit_checked: Option<SystemTime>,
     next_check: Instant,
     /// The network changed while a check was running.
     check_again: bool,
@@ -613,6 +617,7 @@ impl Supervisor {
             checks_started: 0,
             current_check: None,
             last_check: None,
+            exit_checked: None,
             next_check: Instant::now(),
             check_again: false,
             unheard: 0,
@@ -1481,6 +1486,7 @@ impl Supervisor {
             self.synced = Some(exit.clone());
         }
         self.exit = exit;
+        self.exit_checked = Some(SystemTime::now());
         self.latency = self.check.as_ref().and_then(|check| check.latency());
         if self.config.policy.lock_mode {
             self.release(route, Status::Locked);
@@ -1722,6 +1728,7 @@ impl Supervisor {
             status: self.status.clone(),
             path: self.route.as_ref().map(|(path, _)| path.clone()),
             exit: self.exit.clone(),
+            exit_checked: self.exit.as_ref().and(self.exit_checked),
             synced: self.synced.clone(),
             lock_mode: self.config.policy.lock_mode,
             latency: self.latency,

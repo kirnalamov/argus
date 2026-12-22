@@ -15,6 +15,11 @@ newer) and Firefox 128 or newer. It is Manifest V3 and needs no build step.
   its route (tunnel or proxy), the rule for the open site, and all rules.
 - **Add a site** saves a rule in Argus: the site, with or without its subdomains, and
   the exits at which it opens. Argus writes it to `config.toml` like any other change.
+- A click on a rule, or on the open site, opens the rule: other exits, with or without
+  subdomains, another site, or no rule at all. A change that only closes more is saved at
+  once. One that opens anything, and deleting a rule, must be confirmed in the window of
+  Argus. The form warns about an exit that Argus has never met, which is mostly a typing
+  error, and offers the current one.
 - A rule can be switched off in one browser. It stays in Argus and in other browsers,
   and the journal of Argus notes the change.
 - At a wrong exit, while Argus checks a new exit, and while Argus cannot be reached,
@@ -54,7 +59,7 @@ restart the browser. The journal of Argus names the file.
 | `manifest.json` | Both browsers: `service_worker` for Chromium, `scripts` for Firefox |
 | `common.js` | Shared by all pages: which rule covers a host, whether a site is closed, the rules of `declarativeNetRequest`, flags and texts |
 | `background.js` | The native port to Argus, the state in `storage.local`, the closing rules, pages already open |
-| `popup.html`, `popup.js` | The popup: state, this site, the rules, a new rule |
+| `popup.html`, `popup.js` | The popup: state, this site, the rules, the form of a rule |
 | `blocked.html`, `blocked.js` | The page in place of a closed site |
 | `style.css`, `blocked.css` | The look of Argus: colors, Geologica and Golos Text |
 | `demo.js` | States for a look without a browser: serve the folder and open `popup.html?demo=wrong` |
@@ -81,12 +86,9 @@ always does. A new language needs a folder in `_locales` and its code in `LANGUA
   if it is not a protected app, the popup and the page of a closed site warn about it,
   but sites still open at a fitting exit. With a proxy, the browser must use the same
   proxy.
-- The extension may add rules and narrow them, never widen them: a new exit for a
-  site that already has a rule, or a rule without the subdomains it used to cover, is
-  changed only in the settings of Argus.
+- The time an exit was last in use is known only since Argus started.
 - Argus registers itself for the user only, which an organization can forbid by a policy
   of the browser.
 - Per-site cookies and geolocation from the mockup are not there yet, and neither are
   the notices in the corner of the page.
-- Rules are added from the extension and removed in `config.toml`; the dashboard does
-  not show them yet.
+- The dashboard of Argus does not list the rules for sites yet, it only asks about them.

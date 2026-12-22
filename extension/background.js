@@ -6,7 +6,10 @@
 // - enabled: whether the extension checks sites in this browser (default true);
 // - offHere: { domain: true } for rules switched off in this browser;
 // - link: { connected, agent, problem } as the host last told;
-// - known: { sites, exits, at } from the last time Argus answered.
+// - known: { sites, exits, at } from the last time Argus answered;
+// - edit: { change, state, error }: a change of a rule that Argus asks the user about
+//   ("asking"), or that did not happen ("failed"). The popup closes as soon as the user
+//   turns to the window of Argus, so it finds here what it was about.
 "use strict";
 
 if (typeof importScripts === "function" && !globalThis.Argus) {
@@ -17,6 +20,8 @@ const { api } = globalThis.Argus;
 const A = globalThis.Argus;
 const BLOCKED_PAGE = api.runtime.getURL("blocked.html");
 const REPLY_MS = 15000;
+/** Longer than the user has to answer in the window of Argus. */
+const ANSWER_MS = 150000;
 
 let port = null;
 let retry = null;
@@ -52,7 +57,7 @@ function connect() {
     // Chromium says why in lastError, Firefox in the port.
     const error = (api.runtime.lastError && api.runtime.lastError.message) || (gone.error && gone.error.message);
     if (port === opened) port = null;
-    for (const done of waiting.values()) done(A.message("errorNoHost"));
+    for (const { done } of waiting.values()) done(A.message("errorNoHost"));
     waiting.clear();
     // A refused host ends by itself, and what it said is the reason that counts.
     if (!refused) setLink({ connected: false, agent: null, problem: { host: error || "" } });
@@ -72,10 +77,13 @@ function later() {
 function heard(message) {
   if (message.type === "state") {
     setLink({ connected: message.connected, agent: message.agent || null, problem: message.problem || null });
+  } else if (message.type === "asking") {
+    const request = waiting.get(message.id);
+    if (request) request.asking();
   } else if (message.type === "reply") {
-    const done = waiting.get(message.id);
+    const request = waiting.get(message.id);
     waiting.delete(message.id);
-    if (done) done(message.error || null);
+    if (request) request.done(message.error || null);
   }
 }
 
@@ -94,22 +102,47 @@ async function setLink(link) {
   if (change.language) await A.useLanguage(change.language);
 }
 
-/** Sends a request to Argus and resolves to an error text, or null on success. */
-function ask(request) {
+/**
+ * Sends a request to Argus and resolves to an error text, or null on success. Calls
+ * `asking` when Argus asks the user first.
+ */
+function ask(request, asking) {
   connect();
   if (!port) return Promise.resolve(A.message("errorNoHost"));
   const id = nextId++;
   return new Promise((resolve) => {
-    const timer = setTimeout(() => {
+    const giveUp = () => {
       waiting.delete(id);
       resolve(A.message("errorNoAnswer"));
-    }, REPLY_MS);
-    waiting.set(id, (error) => {
-      clearTimeout(timer);
-      resolve(error);
+    };
+    let timer = setTimeout(giveUp, REPLY_MS);
+    waiting.set(id, {
+      asking() {
+        clearTimeout(timer);
+        timer = setTimeout(giveUp, ANSWER_MS);
+        asking();
+      },
+      done(error) {
+        clearTimeout(timer);
+        resolve(error);
+      },
     });
     port.postMessage({ ...request, id });
   });
+}
+
+/** Changes a rule, and keeps in the storage what the user is asked about. */
+async function changeSite(change) {
+  let asked = null;
+  const error = await ask({ type: "change_site", change }, () => {
+    asked = api.storage.local.set({ edit: { change, state: "asking", error: null } });
+  });
+  if (asked) {
+    await asked;
+    if (error) await api.storage.local.set({ edit: { change, state: "failed", error } });
+    else await api.storage.local.remove("edit");
+  }
+  return error;
 }
 
 function tell(message) {
@@ -129,17 +162,18 @@ async function applyNow() {
   const store = await api.storage.local.get(["enabled", "offHere", "link", "known"]);
   const sites = A.knownSites(store);
   const closed = sites.filter((site) => A.isClosed(A.verdict(store, site)));
+  const open = sites.filter((site) => !closed.includes(site));
   const old = await api.declarativeNetRequest.getDynamicRules();
   await api.declarativeNetRequest.updateDynamicRules({
     removeRuleIds: old.map((rule) => rule.id),
-    addRules: A.blockRules(closed, BLOCKED_PAGE),
+    addRules: A.blockRules(closed, BLOCKED_PAGE, open),
   });
   if (closed.length === 0) return;
   // Pages that are already open would keep talking to the site.
   const tabs = await api.tabs.query({});
   for (const tab of tabs) {
     const host = tab.url && A.hostOf(tab.url);
-    if (host && closed.some((site) => A.covers(site, host))) {
+    if (host && closed.includes(A.ruleFor(sites, host))) {
       api.tabs.update(tab.id, { url: BLOCKED_PAGE + "#" + tab.url }).catch(() => {});
     }
   }
@@ -160,8 +194,8 @@ api.storage.onChanged.addListener(async (changes, area) => {
 
 api.runtime.onMessage.addListener((message, sender, reply) => {
   if (sender.id !== api.runtime.id) return false;
-  if (message.type === "add_site") {
-    ask({ type: "add_site", site: message.site }).then((error) => reply({ error }));
+  if (message.type === "change_site") {
+    changeSite(message.change).then((error) => reply({ error }));
     return true;
   }
   if (message.type === "open_argus") {
@@ -183,8 +217,14 @@ api.alarms.onAlarm.addListener(() => connect());
 api.runtime.onStartup.addListener(() => connect());
 api.runtime.onInstalled.addListener(() => connect());
 
-// Errors are told in the language Argus showed last until it answers again.
-api.storage.local.get("language").then(({ language }) => A.useLanguage(language));
+// Errors are told in the language Argus showed last until it answers again. Whatever
+// Argus was asking about when the background ended, its answer will not come here.
+api.storage.local.get(["language", "edit"]).then(async ({ language, edit }) => {
+  await A.useLanguage(language);
+  if (edit && edit.state === "asking") {
+    await api.storage.local.set({ edit: { ...edit, state: "failed", error: A.message("errorNoAnswer") } });
+  }
+});
 
 // What was stored before is history: until the host answers, nothing is known, and
 // the sites with rules stay closed.

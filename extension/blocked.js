@@ -42,6 +42,7 @@ function render() {
 
   document.title = t("closedTitle", [host]);
   $("site-name").textContent = host;
+  $("site-pill").hidden = false;
   $("light").dataset.tone = verdict === "no_argus" ? "red" : "";
 
   if (need) {
@@ -89,6 +90,7 @@ function render() {
 function renderNoRule() {
   document.title = "Argus";
   $("site-name").textContent = host || "";
+  $("site-pill").hidden = true;
   $("headline").textContent = t("blockedNoRule");
   $("explain").textContent = t("blockedNoRuleText");
   $("exits").hidden = true;

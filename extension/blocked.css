@@ -29,7 +29,7 @@ body.blocked {
 
 .page {
   position: relative;
-  max-width: 660px;
+  max-width: 780px;
   padding: 72px 24px 48px 96px;
   display: flex;
   flex-direction: column;
@@ -78,6 +78,7 @@ body.blocked {
   border-radius: 12px;
   background: #202221;
 }
+.arrow { flex: none; align-self: center; color: var(--muted); }
 .exit-text { display: flex; flex-direction: column; min-width: 0; }
 .exit-text .muted { font-size: 13px; }
 .exit-ip { font-size: 18px; font-weight: 600; overflow-wrap: anywhere; }
@@ -96,16 +97,18 @@ body.blocked {
 @keyframes argus-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
 
 .buttons { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+.ask .main-button, .ask .plain-button { height: 44px; }
 .big { height: 48px; padding: 0 22px; border-radius: 14px; font-size: 15px; }
 .ask strong { font-size: 16px; }
 .unprotected { margin: 0; max-width: 580px; color: var(--amber); }
 .leave { align-self: flex-start; text-decoration: none; }
 
-@media (max-width: 1100px) {
+@media (max-width: 1240px) {
   .head, .light { display: none; }
   .page { padding: 48px 24px; margin: 0 auto; }
 }
 @media (max-width: 640px) {
   .exits { flex-direction: column; }
+  .arrow { transform: rotate(90deg); }
   .words h1 { font-size: 36px; line-height: 40px; }
 }

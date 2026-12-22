@@ -77,6 +77,58 @@
     return Math.min(5000 * 2 ** Math.max(0, refusals - 1), 60000);
   }
 
+  /**
+   * What the form of a rule starts with: the rule itself, or for a new one the site and
+   * the current exit. The exits are those Argus offers and those of the rule.
+   */
+  function formFor(rule, host, agent) {
+    const now = agent && agent.exit_known && agent.exit ? agent.exit.ip : null;
+    const offered = [...((agent && agent.exits) || [])];
+    for (const exit of (rule && rule.exits) || []) {
+      if (!offered.some((known) => known.ip === exit.ip)) offered.push(exit);
+    }
+    const chosen = (ip) => (rule ? rule.exits.some((exit) => exit.ip === ip) : ip === now);
+    return {
+      typed: rule ? rule.domain : host || "",
+      all: rule ? rule.subdomains : true,
+      exits: offered.map((exit) => ({ ...exit, chosen: chosen(exit.ip), now: exit.ip === now })),
+    };
+  }
+
+  /**
+   * The domain a rule "with all subdomains" is for. A rule that is edited keeps its own,
+   * also below the name the site is known by.
+   */
+  function wideDomain(typed, rule) {
+    return rule && rule.subdomains && typed === rule.domain ? typed : baseDomain(typed);
+  }
+
+  /** The rule a filled in form stands for. */
+  function siteFrom(form, rule) {
+    return {
+      domain: form.all ? wideDomain(form.typed, rule) : form.typed,
+      subdomains: form.all,
+      exits: form.exits.filter((exit) => exit.chosen).map(({ ip, country }) => ({ ip, country: country || null })),
+    };
+  }
+
+  /** Whether two rules do the same. The order of the exits says nothing. */
+  function sameSite(one, other) {
+    const exits = (site) => site.exits.map((exit) => exit.ip).sort().join(" ");
+    return one.domain === other.domain && one.subdomains === other.subdomains && exits(one) === exits(other);
+  }
+
+  /**
+   * A chosen exit that Argus knows from nowhere but this rule: not in use, not seen since
+   * it started, and in no other rule. Most likely it was mistyped.
+   */
+  function strangeExit(form, rule, agent) {
+    const others = ((agent && agent.sites) || []).filter((site) => !rule || site.domain !== rule.domain);
+    const known = (exit) =>
+      exit.now || exit.seen || exit.app || others.some((site) => site.exits.some((other) => other.ip === exit.ip));
+    return form.exits.find((exit) => exit.chosen && !known(exit)) || null;
+  }
+
   function isClosed(verdict) {
     return verdict === "wrong" || verdict === "checking" || verdict === "no_argus";
   }
@@ -94,27 +146,31 @@
   /**
    * The rules of declarativeNetRequest that close these sites: a page is replaced by
    * the page of Argus, which knows the address it stands for; everything else a page
-   * loads from the site is blocked.
+   * loads from the site is blocked. `open` are the sites with rules that may open now:
+   * below a closed one they stay open, since the most specific rule decides.
    */
-  function blockRules(sites, blockedPage) {
+  function blockRules(sites, blockedPage, open = []) {
     const rules = [];
-    sites.forEach((site, index) => {
-      rules.push({
-        id: index * 2 + 1,
-        priority: 1,
-        action: { type: "redirect", redirect: { regexSubstitution: blockedPage + "#\\0" } },
-        condition: { regexFilter: "^https?" + hostPattern(site), resourceTypes: ["main_frame"] },
-      });
-      rules.push({
-        id: index * 2 + 2,
-        priority: 1,
-        action: { type: "block" },
-        condition: {
-          regexFilter: "^(https?|wss?)" + hostPattern(site),
-          excludedResourceTypes: ["main_frame"],
-        },
-      });
-    });
+    const add = (site, action, condition) =>
+      rules.push({ id: rules.length + 1, priority: site.domain.split(".").length, action, condition });
+    for (const site of sites) {
+      add(
+        site,
+        { type: "redirect", redirect: { regexSubstitution: blockedPage + "#\\0" } },
+        { regexFilter: "^https?" + hostPattern(site), resourceTypes: ["main_frame"] },
+      );
+      add(
+        site,
+        { type: "block" },
+        { regexFilter: "^(https?|wss?)" + hostPattern(site), excludedResourceTypes: ["main_frame"] },
+      );
+    }
+    for (const site of open) {
+      if (!sites.some((closed) => covers(closed, site.domain))) continue;
+      const filter = { regexFilter: "^(https?|wss?)" + hostPattern(site) };
+      add(site, { type: "allow" }, { ...filter, resourceTypes: ["main_frame"] });
+      add(site, { type: "allow" }, { ...filter, excludedResourceTypes: ["main_frame"] });
+    }
     return rules;
   }
 
@@ -136,6 +192,19 @@
       return parsed.hostname.replace(/\.$/, "");
     } catch {
       return null;
+    }
+  }
+
+  /** Whether a text is an IP address, written the way Argus takes it. */
+  function isAddress(text) {
+    if (/^\d+(\.\d+){3}$/.test(text)) {
+      return text.split(".").every((part) => Number(part) <= 255 && String(Number(part)) === part);
+    }
+    if (!/^[0-9a-f:.]+$/i.test(text) || !text.includes(":")) return false;
+    try {
+      return Boolean(new URL(`http://[${text}]/`));
+    } catch {
+      return false;
     }
   }
 
@@ -210,7 +279,27 @@
     }
   }
 
-  /** A flag from the sheet, or an empty frame for an unknown country. */
+  /** "2 min ago" for a time in seconds since 1970. */
+  function ago(then, now = Date.now() / 1000) {
+    const seconds = Math.max(0, now - then);
+    if (seconds < 60) return message("justNow");
+    const [value, unit] =
+      seconds < 3600 ? [seconds / 60, "minute"] : seconds < 86400 ? [seconds / 3600, "hour"] : [seconds / 86400, "day"];
+    const words = new Intl.RelativeTimeFormat([language()], { style: "short" });
+    return words.format(-Math.floor(value), unit).replace(/\.(?= )/g, "");
+  }
+
+  /** "3 sites", in the form the language wants: keys sites_one, sites_few and so on. */
+  function counted(key, number) {
+    const form = new Intl.PluralRules([language()]).select(number);
+    const text = message(`${key}_${form}`, [String(number)]);
+    return text === `${key}_${form}` ? message(`${key}_other`, [String(number)]) : text;
+  }
+
+  const GLOBE =
+    '<svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="8" cy="8" r="6.2"/><path d="M1.8 8h12.4M8 1.8c4 4 4 8.4 0 12.4M8 1.8c-4 4-4 8.4 0 12.4"/></svg>';
+
+  /** A flag from the sheet, or a globe for an unknown country. */
   function flag(code, height = 12) {
     const element = document.createElement("span");
     element.className = "flag";
@@ -228,7 +317,8 @@
       const cellHeight = (52 * width) / 72;
       element.style.backgroundPosition = `-${column * width}px -${row * cellHeight}px`;
     } else {
-      element.setAttribute("aria-hidden", "true");
+      element.classList.add("unknown");
+      element.innerHTML = GLOBE;
     }
     return element;
   }
@@ -277,10 +367,16 @@
     verdict,
     unprotectedBrowser,
     retryDelay,
+    formFor,
+    wideDomain,
+    siteFrom,
+    sameSite,
+    strangeExit,
     isClosed,
     blockRules,
     baseDomain,
     hostOf,
+    isAddress,
     LANGUAGES,
     pickLanguage,
     fill,
@@ -288,6 +384,8 @@
     message,
     language,
     countryName,
+    ago,
+    counted,
     flag,
     routeText,
     holdText,

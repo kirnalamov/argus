@@ -40,9 +40,10 @@ use std::time::{Duration, Instant};
 use eframe::egui::{self, ViewportCommand};
 
 use autostart::AutostartUi;
-use browser::{Ask, Browsers};
+use browser::{Answer, Ask, Browsers, Question, Refusals, TIME_TO_ANSWER};
 
 use crate::backend::SecurityBackend;
+use crate::browser::Plan;
 use crate::config::{Config, DesktopConfig, FirewallApp};
 use crate::geo_sync::ExitLocation;
 use crate::lang::{self, Language};
@@ -231,6 +232,9 @@ struct Dashboard {
     /// The link to the browser extension. `None` without administrator rights,
     /// which the pipe needs, and in previews.
     browsers: Option<Browsers>,
+    /// A change of a site rule that the extension asked for and the user must confirm.
+    site_question: Option<Question>,
+    site_refusals: Refusals,
     desktop_ui: views::DesktopUi,
     screenshot: Option<OnScreenshot>,
     /// In the preview, when to take a picture by itself.
@@ -427,6 +431,8 @@ impl Dashboard {
             desktop: None,
             told: None,
             browsers: None,
+            site_question: None,
+            site_refusals: Refusals::default(),
             desktop_ui: views::DesktopUi::default(),
             screenshot: None,
             shoot_at: None,
@@ -558,41 +564,144 @@ impl Dashboard {
     }
 
     /// Tells the browser extension what is new and carries out what it asked for.
-    fn answer_browsers(&mut self, state: &AgentState) {
+    fn answer_browsers(&mut self, ctx: &egui::Context, state: &AgentState) {
         let Some(browsers) = &self.browsers else {
             return;
         };
-        let asks = browsers.asks();
-        for ask in asks {
-            match ask {
-                Ask::AddSite(site, reply) => {
-                    let _ = reply.send(self.add_site(&site));
-                }
+        for ask in browsers.asks() {
+            self.change_site(ctx, state, ask);
+        }
+        if let Some(question) = &self.site_question {
+            match TIME_TO_ANSWER.checked_sub(question.asked.elapsed()) {
+                Some(left) => ctx.request_repaint_after(left),
+                None => self.refuse_site_change(t!("nobody confirmed it in the window of Argus")),
             }
         }
-        if let Some(browsers) = &self.browsers {
-            browsers.publish(state, self.controller.config());
+        if let Some(browsers) = &mut self.browsers {
+            let controller = &self.controller;
+            browsers.publish(state, controller.config(), |ip| controller.country(ip));
         }
     }
 
-    fn add_site(&mut self, site: &crate::browser::NewSite) -> Result<(), String> {
-        let rule = site.to_rule()?;
-        let Some(mut config) = self.controller.config().cloned() else {
+    /// Saves a change that only closes more; asks the user about any other.
+    fn change_site(&mut self, ctx: &egui::Context, state: &AgentState, ask: Ask) {
+        let Ask {
+            change,
+            browser,
+            answers,
+        } = ask;
+        let done = |result| {
+            let _ = answers.send(Answer::Done(result));
+        };
+        let Some(config) = self.controller.config() else {
+            done(Err(t!(
+                "Argus has no settings yet. Open Argus and set it up first"
+            )
+            .into()));
+            return;
+        };
+        let before = config.sites.clone();
+        let plan = match change.plan(&before, |ip| self.controller.country(ip)) {
+            Ok(plan) => plan,
+            Err(error) => return done(Err(error)),
+        };
+        if !plan.widens {
+            return done(self.save_sites(&plan));
+        }
+        // One question at a time, and not again right after a refusal: any program of
+        // the user can ask.
+        if self.site_question.is_some() {
+            return done(Err(t!(
+                "Argus already asks about another change. Answer that one first"
+            )
+            .into()));
+        }
+        if let Some(quiet) = self.site_refusals.quiet_for() {
+            return done(Err(tf!(
+                "a change was just refused in Argus. Try again in {} s",
+                quiet.as_secs() + 1
+            )));
+        }
+        let _ = answers.send(Answer::Asking);
+        self.site_question = Some(Question {
+            plan,
+            before,
+            browser,
+            asked: Instant::now(),
+            answers,
+        });
+        ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+        self.obey(ctx, TrayCommand::Open, state);
+        ctx.send_viewport_cmd(ViewportCommand::RequestUserAttention(
+            egui::UserAttentionType::Critical,
+        ));
+        ctx.request_repaint();
+    }
+
+    /// The user has said yes.
+    fn confirm_site_change(&mut self) {
+        let Some(question) = self.site_question.take() else {
+            return;
+        };
+        self.site_refusals.forget();
+        let same = self
+            .controller
+            .config()
+            .is_some_and(|config| config.sites == question.before);
+        let result = if same {
+            self.save_sites(&question.plan)
+        } else {
+            Err(t!("the rules have changed meanwhile. Try again").into())
+        };
+        let _ = question.answers.send(Answer::Done(result));
+    }
+
+    /// The user has said no, or nothing at all.
+    fn refuse_site_change(&mut self, reason: &str) {
+        let Some(question) = self.site_question.take() else {
+            return;
+        };
+        self.site_refusals.add();
+        let domain = question.plan.domain();
+        log::warn!(
+            "{}",
+            tf!(
+                "the browser extension wanted to change the rule for {domain}, and it stays as it was: {reason}",
+                domain,
+                reason
+            )
+        );
+        let _ = question.answers.send(Answer::Done(Err(reason.into())));
+    }
+
+    fn save_sites(&mut self, plan: &Plan) -> Result<(), String> {
+        let Some(config) = self.controller.config().cloned() else {
             return Err(t!("Argus has no settings yet. Open Argus and set it up first").into());
         };
-        let domain = rule.domain.clone();
-        crate::browser::add_site(&mut config, rule)?;
-        self.commit(config);
-        match &self.error {
-            Some(error) => Err(error.clone()),
-            None => {
-                log::info!(
-                    "{}",
-                    tf!("the browser extension added a rule for {domain}", domain)
-                );
-                Ok(())
-            }
+        if config.sites == plan.sites {
+            return Ok(());
         }
+        self.commit(Config {
+            sites: plan.sites.clone(),
+            ..config
+        });
+        if let Some(error) = &self.error {
+            return Err(error.clone());
+        }
+        let domain = plan.domain();
+        let text = match (&plan.before, &plan.after) {
+            (None, _) => tf!("the browser extension added a rule for {domain}", domain),
+            (_, Some(_)) => tf!(
+                "the browser extension changed the rule for {domain}",
+                domain
+            ),
+            (_, None) => tf!(
+                "the browser extension deleted the rule for {domain}",
+                domain
+            ),
+        };
+        log::info!("{text}");
+        Ok(())
     }
 
     /// Remembers since when things are as they are.
@@ -765,8 +874,9 @@ impl Dashboard {
 impl Dashboard {
     /// For working on the looks without clicking through: `ARGUS_PREVIEW_TAB` opens a
     /// tab (`apps`, `firewall`, `journal`, `settings`), `ARGUS_PREVIEW_PICK` the app or
-    /// the firewall entry of that name, and with `ARGUS_SHOTS` a picture is taken
-    /// after a few seconds.
+    /// the firewall entry of that name, `ARGUS_PREVIEW_DELETE_SITE` asks whether to
+    /// delete the rule for that site, and with `ARGUS_SHOTS` a picture is taken after a
+    /// few seconds.
     fn preview_from_environment(&mut self) {
         let wanted = std::env::var("ARGUS_PREVIEW_TAB").unwrap_or_default();
         self.tab = match wanted.as_str() {
@@ -784,6 +894,22 @@ impl Dashboard {
         if let Ok(pick) = std::env::var("ARGUS_PREVIEW_PICK") {
             self.selected = Some(pick.clone());
             self.firewall_search = pick;
+        }
+        if let Ok(domain) = std::env::var("ARGUS_PREVIEW_DELETE_SITE")
+            && let Some(config) = self.controller.config()
+        {
+            let before = config.sites.clone();
+            let change = crate::browser::SiteChange {
+                old: Some(domain),
+                new: None,
+            };
+            self.site_question = change.plan(&before, |_| None).ok().map(|plan| Question {
+                plan,
+                before,
+                browser: Some("chrome.exe".into()),
+                asked: Instant::now(),
+                answers: std::sync::mpsc::channel().0,
+            });
         }
         if self.screenshot.is_some() && !wanted.is_empty() {
             self.splash = None;
@@ -817,7 +943,7 @@ impl eframe::App for Dashboard {
         let state = self.controller.state();
         self.listen_to_desktop(ctx, &state);
         self.keep_track(&state);
-        self.answer_browsers(&state);
+        self.answer_browsers(ctx, &state);
         if self.tray.is_some() {
             let content = self.tray_content(&state);
             if let Some(tray) = &mut self.tray {
@@ -845,6 +971,7 @@ impl eframe::App for Dashboard {
         if closing && !self.quitting && self.tray.is_some() {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+            self.refuse_site_change(t!("the window of Argus was closed without an answer"));
             self.desktop_ui = views::DesktopUi::default();
             self.update_desktop();
         } else if closing && !self.quitting && !views::running_apps(&state).is_empty() {
@@ -1021,6 +1148,125 @@ mod tests {
         rig.dashboard.obey(&ctx, TrayCommand::Quit, &state);
         assert!(!rig.dashboard.quit_asked);
         assert!(rig.dashboard.quitting);
+    }
+
+    const SITES: &str = "[[site]]\ndomain = 'github.com'\nallowed_ips = [{ ip = '203.0.113.7' }, { ip = '198.51.100.24' }]\n";
+
+    /// The extension asks to replace the rule for github.com by one with these exits, or
+    /// to delete it.
+    fn ask(rig: &mut Rig, exits: Option<&[&str]>) -> std::sync::mpsc::Receiver<Answer> {
+        use crate::browser::{Exit, NewSite, SiteChange};
+        let new = exits.map(|exits| NewSite {
+            domain: "github.com".into(),
+            subdomains: true,
+            exits: exits
+                .iter()
+                .map(|ip| Exit {
+                    ip: ip.parse().unwrap(),
+                    country: None,
+                    seen: None,
+                    app: false,
+                })
+                .collect(),
+        });
+        let (answers, answered) = std::sync::mpsc::channel();
+        let ask = Ask {
+            change: SiteChange {
+                old: Some("github.com".into()),
+                new,
+            },
+            browser: Some(r"C:\chrome.exe".into()),
+            answers,
+        };
+        let state = rig.dashboard.controller.state();
+        rig.dashboard.change_site(&rig.ctx, &state, ask);
+        answered
+    }
+
+    fn done(answers: &std::sync::mpsc::Receiver<Answer>) -> Option<Result<(), String>> {
+        answers.try_iter().find_map(|answer| match answer {
+            Answer::Asking => None,
+            Answer::Done(result) => Some(result),
+        })
+    }
+
+    #[test]
+    fn the_browser_narrows_a_rule_without_a_question() {
+        let mut rig = rig(Some(&(config() + SITES)));
+        let answers = ask(&mut rig, Some(&["203.0.113.7"]));
+        assert!(rig.dashboard.site_question.is_none());
+        assert_eq!(done(&answers), Some(Ok(())));
+        assert_eq!(rig.saved().sites[0].allowed_ips.len(), 1);
+    }
+
+    #[test]
+    fn the_browser_widens_or_deletes_a_rule_only_with_the_word_of_the_user() {
+        let mut rig = rig(Some(&(config() + SITES)));
+        let answers = ask(&mut rig, Some(&["192.0.2.1"]));
+        assert!(rig.dashboard.site_question.is_some());
+        assert!(matches!(answers.try_recv(), Ok(Answer::Asking)));
+        assert!(done(&answers).is_none());
+        assert_eq!(rig.saved().sites[0].allowed_ips.len(), 2);
+        rig.dashboard.confirm_site_change();
+        assert_eq!(done(&answers), Some(Ok(())));
+        assert_eq!(
+            rig.saved().sites[0].allowed_ips[0].ip.to_string(),
+            "192.0.2.1"
+        );
+
+        let answers = ask(&mut rig, None);
+        assert_eq!(rig.saved().sites.len(), 1);
+        rig.dashboard.confirm_site_change();
+        assert_eq!(done(&answers), Some(Ok(())));
+        assert!(rig.saved().sites.is_empty());
+    }
+
+    #[test]
+    fn a_refused_change_changes_nothing_and_is_not_asked_again_at_once() {
+        let mut rig = rig(Some(&(config() + SITES)));
+        let first = ask(&mut rig, None);
+        // One question at a time.
+        let second = ask(&mut rig, None);
+        assert!(done(&second).unwrap().is_err());
+        assert!(done(&first).is_none());
+        rig.dashboard.refuse_site_change("no");
+        assert_eq!(done(&first), Some(Err("no".into())));
+        let third = ask(&mut rig, None);
+        assert!(rig.dashboard.site_question.is_none());
+        assert!(done(&third).unwrap().is_err());
+        assert_eq!(rig.saved().sites.len(), 1);
+        // What needs no question still works.
+        let narrower = ask(&mut rig, Some(&["203.0.113.7"]));
+        assert_eq!(done(&narrower), Some(Ok(())));
+    }
+
+    #[test]
+    fn a_question_nobody_answers_ends_with_no() {
+        let mut rig = rig(Some(&(config() + SITES)));
+        rig.dashboard.browsers = Some(Browsers::new(|| {}));
+        let answers = ask(&mut rig, None);
+        let state = rig.dashboard.controller.state();
+        rig.dashboard.answer_browsers(&rig.ctx, &state);
+        assert!(rig.dashboard.site_question.is_some());
+        let question = rig.dashboard.site_question.as_mut().unwrap();
+        question.asked = Instant::now()
+            .checked_sub(TIME_TO_ANSWER + Duration::from_secs(1))
+            .unwrap();
+        rig.dashboard.answer_browsers(&rig.ctx, &state);
+        assert!(rig.dashboard.site_question.is_none());
+        assert!(done(&answers).unwrap().is_err());
+        assert_eq!(rig.saved().sites.len(), 1);
+    }
+
+    #[test]
+    fn a_yes_counts_only_for_the_rules_that_were_shown() {
+        let mut rig = rig(Some(&(config() + SITES)));
+        let answers = ask(&mut rig, None);
+        let narrower = ask(&mut rig, Some(&["203.0.113.7"]));
+        assert_eq!(done(&narrower), Some(Ok(())));
+        rig.dashboard.confirm_site_change();
+        assert!(done(&answers).unwrap().is_err());
+        assert_eq!(rig.saved().sites.len(), 1);
     }
 
     #[test]

@@ -15,7 +15,10 @@
   <div class="brand">
     <img src="images/eye.png" alt="">
     <span class="title">Argus</span>
-    <span class="pill" id="site-name"></span>
+    <span class="pill" id="site-pill">
+      <svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="7" width="10" height="7" rx="1.5"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/></svg>
+      <span id="site-name"></span>
+    </span>
   </div>
 
   <div class="words">
@@ -32,6 +35,7 @@
         <span class="muted" id="need-country"></span>
       </div>
     </div>
+    <svg class="arrow" aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5"/><path d="m11 6-6 6 6 6"/></svg>
     <div class="exit now">
       <span class="flag-box" id="now-flag"></span>
       <div class="exit-text">
@@ -60,7 +64,7 @@
     <strong id="ask-title"></strong>
     <p id="ask-text"></p>
     <div class="buttons">
-      <button type="button" class="main-button" id="switch-off" data-i18n="switchOffAndOpen"></button>
+      <button type="button" class="main-button red-button" id="switch-off" data-i18n="switchOffAndOpen"></button>
       <button type="button" class="plain-button" id="keep" data-i18n="cancel"></button>
     </div>
   </section>

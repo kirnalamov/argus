@@ -144,7 +144,7 @@
     "message": "What you switch off here applies to this browser only."
   },
   "rulesFromLastContact": {
-    "message": "Rules as of the last contact with Argus. Until it answers, these sites are closed."
+    "message": "The rules are from the last contact with Argus."
   },
   "fits": {
     "message": "fits"
@@ -278,9 +278,6 @@
   "openSite": {
     "message": "Open $1"
   },
-  "browserUnprotected": {
-    "message": "$1 is not among the apps Argus protects. Unless the tunnel covers the whole system, sites may see your real address even when the exit fits. Add the browser in Argus."
-  },
   "siteOpenUnprotected": {
     "message": "The exit of Argus fits, but the browser is not protected"
   },
@@ -289,5 +286,89 @@
   },
   "refused": {
     "message": "The browser started another copy of Argus, not the running one. Argus corrects that by itself, and the extension tries again soon. If this stays, restart the browser."
+  },
+  "exitChecked": {
+    "message": "exit checked $1"
+  },
+  "justNow": {
+    "message": "just now"
+  },
+  "unprotectedShort": {
+    "message": "$1 is not protected by Argus"
+  },
+  "unprotectedDetails": {
+    "message": "Unless the tunnel covers the whole system, sites may see your real address even while the exit fits. Add the browser in Argus."
+  },
+  "closedUntilStart": {
+    "message": "Closed until Argus starts"
+  },
+  "closedWithoutArgus": {
+    "message": "Closed without Argus"
+  },
+  "sites_one": {
+    "message": "$1 site"
+  },
+  "sites_few": {
+    "message": "$1 sites"
+  },
+  "sites_many": {
+    "message": "$1 sites"
+  },
+  "sites_other": {
+    "message": "$1 sites"
+  },
+  "openOffHereOne": {
+    "message": "$1 is switched off in this browser and opens."
+  },
+  "openOffHereMany": {
+    "message": "$1 are switched off in this browser and open."
+  },
+  "byRuleFor": {
+    "message": "By the rule for $1"
+  },
+  "editRule": {
+    "message": "Change the rule for $1"
+  },
+  "changeRule": {
+    "message": "Change the rule"
+  },
+  "save": {
+    "message": "Save"
+  },
+  "waitsForArgus": {
+    "message": "confirm in Argus"
+  },
+  "wasSeen": {
+    "message": "was in use $1"
+  },
+  "strangeExit": {
+    "message": "Argus has not seen the exit $1. A typing error?"
+  },
+  "useCurrent": {
+    "message": "Use the current one, $1"
+  },
+  "deleteRule": {
+    "message": "Delete the rule"
+  },
+  "deleteYes": {
+    "message": "Delete"
+  },
+  "deleteNo": {
+    "message": "Keep it"
+  },
+  "confirmInArgus": {
+    "message": "Confirm in the window of Argus"
+  },
+  "confirmInArgusText": {
+    "message": "The change would let the site open more often than now, so Argus asks you itself. Without an answer nothing changes."
+  },
+  "showArgus": {
+    "message": "Show the window of Argus"
+  },
+  "deleteTitle": {
+    "message": "Delete the rule for $1?"
+  },
+  "deleteText": {
+    "message": "The site will then open at any exit. Argus asks you to confirm it in its window."
   }
 }

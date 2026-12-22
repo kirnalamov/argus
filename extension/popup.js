@@ -1,4 +1,4 @@
-// The popup: the state of Argus, this site, the rules, and a new rule.
+// The popup: the state of Argus, this site, the rules, and the form of a rule.
 "use strict";
 
 const A = globalThis.Argus;
@@ -12,7 +12,21 @@ const DEMO = !(api && api.storage) ? new URLSearchParams(location.search).get("d
 let store = {};
 let host = null;
 let translated = false;
-let exitsInForm = [];
+/** The form while it is open: { rule, exits }, where `rule` is the one being edited. */
+let form = null;
+/** The person has left the form although Argus still asks. */
+let leftWaiting = false;
+
+const ICONS = {
+  check:
+    '<svg aria-hidden="true" width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m3 7.5 2.5 2.5L11 4.5"/></svg>',
+  warning:
+    '<svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2 14.5 13.5h-13z"/><path d="M8 6.5v3"/><path d="M8 11.6v.1"/></svg>',
+  lock:
+    '<svg aria-hidden="true" class="lock" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="7" width="10" height="7" rx="1.5"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/></svg>',
+  pencil:
+    '<svg aria-hidden="true" class="pencil" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M10.5 3 13 5.5 5.5 13H3v-2.5z"/></svg>',
+};
 
 function element(tag, className, text) {
   const node = document.createElement(tag);
@@ -33,10 +47,21 @@ function translateStatic() {
   document.documentElement.lang = t("lang");
 }
 
-function exitLine(exit, height) {
-  const line = element("span", "with-flag numbers");
-  line.append(A.flag(exit.country, height), exit.ip);
-  return line;
+/** The text of a rule, which opens the rule in the form. */
+function opener(site, className) {
+  const agent = store.link && store.link.connected && store.link.agent;
+  const button = element("button", className);
+  button.type = "button";
+  button.disabled = !agent;
+  button.title = agent ? t("editRule", [site.domain]) : t("addNeedsArgus");
+  button.addEventListener("click", () => openForm(site));
+  return button;
+}
+
+/** The exits of a rule in one line. */
+function exitsInShort(site) {
+  const more = site.exits.length > 1 ? " +" + (site.exits.length - 1) : "";
+  return site.exits.length ? site.exits[0].ip + more : t("noExits");
 }
 
 function switchFor(site, checked, disabled) {
@@ -93,19 +118,14 @@ function render() {
   exitLabel.replaceChildren();
   exitLabel.hidden = !(enabled && agent && agent.exit);
   if (!exitLabel.hidden) exitLabel.append(A.flag(agent.exit.country), agent.exit.ip);
-  let note;
-  if (!enabled) note = t("extensionOffNote");
-  else if (!agent) note = t("noArgusNote");
-  else if (agent.exit_known) {
-    note = [A.countryName(agent.exit.country), A.routeText(agent.route)].filter(Boolean).join(" · ");
-  } else note = A.holdText(store);
-  $("power-note").textContent = note;
+  renderNote();
 
   const warning = $("unprotected");
   warning.hidden = !unprotected;
-  if (unprotected) warning.textContent = t("browserUnprotected", [unprotected]);
+  if (unprotected) $("unprotected-short").textContent = t("unprotectedShort", [unprotected]);
 
   // Without Argus.
+  $("logo").classList.toggle("asleep", enabled && !agent);
   const panel = $("no-argus");
   panel.hidden = !enabled || Boolean(agent);
   if (!panel.hidden) renderNoArgus(link.problem);
@@ -117,18 +137,76 @@ function render() {
   if (!siteSection.hidden) renderSite(sites, enabled, agent);
 
   // The rules.
-  const rulesSection = $("rules-section");
-  rulesSection.classList.toggle("dim", !enabled);
+  $("rules-section").classList.toggle("dim", !enabled);
+  if (enabled && !agent) renderClosed(sites, link.problem);
+  else renderRules(sites, enabled, agent);
+}
+
+/** The line under the exit. The name of the tunnel is there only if it fits. */
+function renderNote() {
+  const line = $("power-note");
+  const agent = store.link && store.link.connected ? store.link.agent : null;
+  line.classList.remove("one-line");
+  line.title = "";
+  if (store.enabled === false) line.textContent = t("extensionOffNote");
+  else if (!agent) line.textContent = t("noArgusNote");
+  else if (!agent.exit_known) line.textContent = A.holdText(store);
+  else {
+    const checked = agent.exit_checked ? t("exitChecked", [A.ago(agent.exit_checked)]) : "";
+    const parts = [A.countryName(agent.exit.country), checked].filter(Boolean);
+    const route = A.routeText(agent.route);
+    line.title = route;
+    line.classList.add("one-line");
+    line.textContent = [parts[0], route, ...parts.slice(1)].filter(Boolean).join(" · ");
+    if (line.scrollWidth > line.clientWidth) line.textContent = parts.join(" · ");
+    line.classList.remove("one-line");
+  }
+}
+
+function renderRules(sites, enabled, agent) {
   const on = sites.filter((site) => !(store.offHere || {})[site.domain]).length;
   $("rules-title").textContent = sites.length ? t("rulesCount", [String(on), String(sites.length)]) : t("rules");
-  const list = $("rules");
-  list.replaceChildren(...sites.map((site) => ruleRow(site, enabled)));
+  $("closed-count").hidden = true;
+  $("rules").classList.remove("short");
+  $("rules").replaceChildren(...sites.map((site) => ruleRow(site, enabled)));
   $("no-rules").hidden = sites.length > 0;
-  $("rules-note").textContent = !agent && sites.length ? t("rulesFromLastContact") : t("offHereNote");
+  $("rules-note").textContent = agent ? t("offHereNote") : t("rulesFromLastContact");
   $("rules-note").hidden = sites.length === 0;
   const add = $("add-button");
+  add.hidden = false;
   add.disabled = !agent;
   add.title = agent ? "" : t("addNeedsArgus");
+}
+
+/** Without Argus: the sites that are closed until it answers. */
+function renderClosed(sites, problem) {
+  const off = sites.filter((site) => A.verdict(store, site) === "off_here").map((site) => site.domain);
+  const closed = sites.filter((site) => !off.includes(site.domain));
+  $("rules-title").textContent = t(problem === "not_running" ? "closedUntilStart" : "closedWithoutArgus");
+  const count = $("closed-count");
+  count.hidden = false;
+  count.textContent = A.counted("sites", closed.length);
+  $("rules").classList.add("short");
+  $("rules").replaceChildren(
+    ...closed.map((site) => {
+      const row = element("div", "row closed-row");
+      row.insertAdjacentHTML("beforeend", ICONS.lock);
+      const text = element("div", "row-text");
+      const detail = element("span", "row-detail with-flag numbers");
+      if (site.exits[0]) detail.append(A.flag(site.exits[0].country));
+      detail.append(exitsInShort(site));
+      text.append(element("span", "row-name", site.domain), detail);
+      row.append(text);
+      return row;
+    }),
+  );
+  $("no-rules").hidden = true;
+  const notes = [t("rulesFromLastContact")];
+  if (off.length) notes.push(t(off.length === 1 ? "openOffHereOne" : "openOffHereMany", [off.join(", ")]));
+  $("rules-note").textContent = notes.join(" ");
+  $("rules-note").hidden = sites.length === 0;
+  $("rules-section").hidden = false;
+  $("add-button").hidden = true;
 }
 
 function renderNoArgus(problem) {
@@ -182,13 +260,17 @@ function renderSite(sites, enabled, agent) {
     const add = element("button", "small-button", t("addRule"));
     add.type = "button";
     add.disabled = !agent;
-    add.addEventListener("click", () => openForm(host));
+    add.addEventListener("click", () => openForm(null));
     row.append(add);
     card.style.paddingRight = "10px";
     $("site-card").replaceChildren(card);
     return;
   }
   const verdict = A.verdict(store, site);
+  const open = opener(site, "card-text card-open");
+  open.append(...text.childNodes);
+  text.replaceWith(open);
+  if (site.domain !== host) open.append(element("span", "muted small-text", t("byRuleFor", [site.domain])));
   const need = element("span", "with-flag soft numbers");
   const first = site.exits[0];
   if (first) {
@@ -197,8 +279,9 @@ function renderSite(sites, enabled, agent) {
   } else {
     need.textContent = t("noExits");
   }
-  text.append(need);
-  row.append(switchFor(site, verdict !== "off_here", !enabled));
+  open.append(need);
+  open.insertAdjacentHTML("beforeend", ICONS.pencil);
+  row.append(switchFor(site, !(store.offHere || {})[site.domain], !enabled));
 
   let words = {
     open: ["green", "siteOpen"],
@@ -212,58 +295,94 @@ function renderSite(sites, enabled, agent) {
   card.dataset.tone = words[0] === "muted" ? "" : words[0];
   const line = element("span", "card-verdict");
   line.dataset.tone = words[0];
-  if (words[1] === "siteOpen") {
-    line.insertAdjacentHTML(
-      "beforeend",
-      '<svg aria-hidden="true" width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m3 7.5 2.5 2.5L11 4.5"/></svg>',
-    );
-  }
+  if (words[0] !== "muted") line.insertAdjacentHTML("beforeend", words[0] === "green" ? ICONS.check : ICONS.warning);
   line.append(t(words[1]));
   if (verdict === "wrong") {
-    card.append(row, line, element("p", "", t("switchExit", [site.exits.map((e) => e.ip).join(", ")])));
+    card.classList.add("roomy");
+    card.append(line, element("p", "", t("switchExit", [site.exits.map((e) => e.ip).join(", ")])));
   } else {
-    text.append(line);
+    open.append(line);
   }
   $("site-card").replaceChildren(card);
+}
+
+/** What Argus is asking about, or null. */
+function askedAbout() {
+  const edit = store.edit;
+  if (!edit || edit.state !== "asking") return null;
+  return edit.change.old || (edit.change.new && edit.change.new.domain);
 }
 
 function ruleRow(site, enabled) {
   const verdict = A.verdict(store, site);
   const row = element("div", "row");
-  const text = element("div", "row-text");
+  const text = opener(site, "row-text row-open");
   text.append(element("span", "row-name" + (verdict === "off_here" ? " off" : ""), site.domain));
   const detail = element("span", "row-detail with-flag numbers");
-  const first = site.exits[0];
-  if (first) detail.append(A.flag(first.country), first.ip + (site.exits.length > 1 ? " +" + (site.exits.length - 1) : ""));
+  const waits = askedAbout() === site.domain;
+  if (waits || A.isClosed(verdict)) detail.dataset.tone = "amber";
+  else if (verdict === "open") detail.dataset.tone = "green";
+  if (site.exits[0]) detail.append(A.flag(site.exits[0].country));
   const word = { open: "fits", wrong: "closed", checking: "waits", no_argus: "closed", off_here: "offHere" }[verdict];
-  if (word) {
-    const tail = element("span", A.isClosed(verdict) ? "closed" : "", " · " + t(word));
-    detail.append(tail);
-  }
+  detail.append([exitsInShort(site), waits ? t("waitsForArgus") : word && t(word)].filter(Boolean).join(" · "));
   text.append(detail);
-  row.append(text, switchFor(site, verdict !== "off_here", !enabled));
+  text.insertAdjacentHTML("beforeend", ICONS.pencil);
+  row.append(text, switchFor(site, !(store.offHere || {})[site.domain], !enabled));
   return row;
 }
 
-// A new rule.
+// The form of a rule.
 
-function openForm(prefill) {
+/** Opens the form for a rule, or for a new one. `change` is an edit made before. */
+function openForm(rule, change) {
+  const agent = store.link && store.link.agent;
+  const start = A.formFor(rule, change ? null : host, agent);
+  form = { rule: rule || null, exits: start.exits };
+  let { typed, all } = start;
+  const wanted = change && change.new;
+  if (wanted) {
+    ({ domain: typed, subdomains: all } = wanted);
+    for (const exit of form.exits) exit.chosen = false;
+    for (const exit of wanted.exits) choose(exit.ip, exit.country);
+  }
   $("main-view").hidden = true;
   $("add-view").hidden = false;
-  $("site").value = prefill || "";
+  $("form-title").textContent = t(rule ? "changeRule" : "newRule");
+  $("add-submit").textContent = t(rule ? "save" : "add");
+  $("site").value = typed;
+  document.querySelector(`input[name="scope"][value="${all ? "all" : "one"}"]`).checked = true;
   $("add-error").hidden = true;
   $("add-ip").hidden = true;
-  const agent = store.link && store.link.agent;
-  const current = agent && agent.exit_known && agent.exit ? agent.exit.ip : null;
-  exitsInForm = ((agent && agent.exits) || []).map((exit) => ({ ...exit, chosen: exit.ip === current, now: exit.ip === current }));
+  $("delete-box").hidden = !rule;
+  askToDelete(false);
+  setWaiting(false);
   renderScope();
   renderExits();
-  $("site").focus();
+  $("form-body").scrollTop = 0;
+  if (rule) $("form-title").focus();
+  else $("site").focus();
 }
 
 function closeForm() {
+  form = null;
   $("add-view").hidden = true;
   $("main-view").hidden = false;
+  render();
+}
+
+/** Leaves the form. Argus goes on asking, if it asks. */
+function leaveForm() {
+  leftWaiting = !$("waiting").hidden;
+  closeForm();
+}
+
+/** While Argus asks, the form shows what it asks about and cannot be changed. */
+function setWaiting(waiting) {
+  $("waiting").hidden = !waiting;
+  if (waiting) $("delete-ask").hidden = true;
+  $("actions").hidden = waiting || !$("delete-ask").hidden;
+  $("form-body").inert = waiting;
+  $("form-body").classList.toggle("dim", waiting);
 }
 
 function typedHost() {
@@ -271,94 +390,179 @@ function typedHost() {
   return A.hostOf(value.includes("://") ? value : "https://" + value) || value;
 }
 
+/** What the form says now, as common.js takes it. */
+function filledIn() {
+  const all = document.querySelector('input[name="scope"]:checked').value === "all";
+  return { typed: typedHost(), all, exits: form.exits };
+}
+
 function renderScope() {
   const typed = typedHost() || "example.com";
-  const base = A.baseDomain(typed);
+  const base = A.wideDomain(typed, form.rule);
   $("scope-all").textContent = t("scopeAll", [base]);
-  $("scope-all-detail").textContent = t("scopeAllDetail", ["app." + base]);
+  const example = typed !== base ? typed : "app." + base;
+  $("scope-all-detail").textContent = t("scopeAllDetail", [example]);
   $("scope-one").textContent = t("scopeOne", [typed]);
+  renderChange();
 }
 
 function renderExits() {
   const box = $("exits");
   for (const old of box.querySelectorAll(".exit-choice")) old.remove();
   const before = $("add-ip");
-  for (const exit of exitsInForm) {
+  for (const exit of form.exits) {
     const label = element("label", "choice center exit-choice");
     const box = element("input");
     box.type = "checkbox";
     box.checked = exit.chosen;
-    box.addEventListener("change", () => (exit.chosen = box.checked));
+    box.addEventListener("change", () => {
+      exit.chosen = box.checked;
+      renderChange();
+    });
     label.append(box, A.flag(exit.country, 14), element("span", "choice-ip numbers", exit.ip));
     if (exit.now) label.append(element("span", "badge", t("now")));
+    else if (exit.seen) label.append(element("span", "muted small-text", t("wasSeen", [A.ago(exit.seen)])));
     before.before(label);
   }
+  renderChange();
 }
 
+/** What depends on every part of the form: whether it changes anything, and doubts. */
+function renderChange() {
+  const { rule } = form;
+  const filled = filledIn();
+  $("add-submit").disabled = Boolean(rule) && A.sameSite(rule, A.siteFrom(filled, rule));
+  const agent = store.link && store.link.agent;
+  const strange = A.strangeExit(filled, rule, agent);
+  $("strange").hidden = !strange;
+  if (!strange) return;
+  const now = form.exits.find((exit) => exit.now);
+  $("strange-text").textContent = t("strangeExit", [strange.ip]);
+  const fix = $("strange-fix");
+  fix.hidden = !now || now.chosen;
+  if (now) fix.textContent = t("useCurrent", [now.ip]);
+  fix.onclick = () => {
+    strange.chosen = false;
+    now.chosen = true;
+    renderExits();
+  };
+}
+
+function choose(ip, country) {
+  const known = form.exits.find((exit) => exit.ip === ip);
+  if (known) known.chosen = true;
+  else form.exits.push({ ip, country: country || null, chosen: true, now: false });
+}
+
+/** Takes the typed address over. Says whether it is one. */
 function addTypedIp() {
   const ip = $("new-ip").value.trim();
-  if (!ip) return;
-  if (!/^[0-9.]+$/.test(ip) && !ip.includes(":")) {
+  if (!ip) return true;
+  if (!A.isAddress(ip)) {
     showError(t("notAnAddress", [ip]));
-    return;
+    return false;
   }
-  const known = exitsInForm.find((exit) => exit.ip === ip);
-  if (known) known.chosen = true;
-  else exitsInForm.push({ ip, country: null, chosen: true, now: false });
+  choose(ip);
   $("new-ip").value = "";
   $("add-ip").hidden = true;
   $("add-error").hidden = true;
   renderExits();
+  return true;
 }
 
 function showError(text) {
   const error = $("add-error");
-  error.textContent = text;
+  error.textContent = text.charAt(0).toUpperCase() + text.slice(1);
   error.hidden = false;
 }
 
-async function submit(event) {
+function askToDelete(asking) {
+  $("delete-ask").hidden = !asking;
+  $("actions").hidden = asking;
+  if (asking) {
+    $("add-error").hidden = true;
+    $("delete-title").textContent = t("deleteTitle", [form.rule.domain]);
+    $("delete-no").focus();
+  }
+}
+
+/** Asks Argus for a change. It asks the user itself if the change opens anything. */
+async function change(wanted) {
+  $("add-error").hidden = true;
+  $("add-submit").disabled = true;
+  $("delete-yes").disabled = true;
+  leftWaiting = false;
+  let error;
+  try {
+    const reply = await send({ type: "change_site", change: wanted });
+    error = reply && reply.error;
+  } catch (failure) {
+    error = String(failure && failure.message);
+  }
+  $("delete-yes").disabled = false;
+  if (!form) return;
+  setWaiting(false);
+  if (error) {
+    askToDelete(false);
+    renderChange();
+    showError(error);
+  } else {
+    closeForm();
+  }
+}
+
+function submit(event) {
   event.preventDefault();
-  if (!$("add-ip").hidden && $("new-ip").value.trim()) addTypedIp();
-  const typed = typedHost();
-  if (!typed) {
+  if (!$("add-ip").hidden && !addTypedIp()) return;
+  const filled = filledIn();
+  if (!filled.typed) {
     showError(t("needsDomain"));
     return;
   }
-  const all = document.querySelector('input[name="scope"]:checked').value === "all";
-  const exits = exitsInForm.filter((exit) => exit.chosen).map(({ ip, country }) => ({ ip, country }));
-  if (exits.length === 0) {
+  const site = A.siteFrom(filled, form.rule);
+  if (site.exits.length === 0) {
     showError(t("needsExitChoice"));
     return;
   }
-  const site = { domain: all ? A.baseDomain(typed) : typed, subdomains: all, exits };
-  const button = $("add-submit");
-  button.disabled = true;
-  try {
-    const reply = await send({ type: "add_site", site });
-    if (reply && reply.error) showError(reply.error);
-    else closeForm();
-  } catch (error) {
-    showError(String(error && error.message));
-  } finally {
-    button.disabled = false;
+  change({ old: form.rule ? form.rule.domain : null, new: site });
+}
+
+/** Shows what Argus asks about, or how that ended, also if the popup was closed. */
+function followEdit() {
+  const { edit } = store;
+  if (!edit) {
+    if (form && !$("waiting").hidden) closeForm();
+    return;
+  }
+  if (edit.state === "asking" && leftWaiting) return;
+  if (!form) {
+    const rule = edit.change.old && A.knownSites(store).find((site) => site.domain === edit.change.old);
+    openForm(rule || null, edit.change);
+  }
+  setWaiting(edit.state === "asking");
+  if (edit.state === "failed") {
+    showError(edit.error);
+    if (!DEMO) api.storage.local.remove("edit");
   }
 }
 
 // Start.
 
 async function load() {
-  if (!DEMO) store = await api.storage.local.get(["enabled", "offHere", "link", "known", "language"]);
+  if (!DEMO) store = await api.storage.local.get(["enabled", "offHere", "link", "known", "language", "edit"]);
   // The language of Argus, not of the browser; the texts follow when it changes.
   if ((await A.useLanguage(A.pickLanguage(store))) || !translated) {
     translated = true;
     translateStatic();
-    if (!$("add-view").hidden) {
+    if (form) {
+      $("form-title").textContent = t(form.rule ? "changeRule" : "newRule");
+      $("add-submit").textContent = t(form.rule ? "save" : "add");
       renderScope();
       renderExits();
     }
   }
   render();
+  followEdit();
 }
 
 async function currentHost() {
@@ -376,9 +580,14 @@ async function start() {
   host = await currentHost();
   $("power").addEventListener("click", () => save({ enabled: store.enabled === false }));
   $("open-argus").addEventListener("click", () => send({ type: "open_argus" }));
-  $("add-button").addEventListener("click", () => openForm(host));
-  $("back").addEventListener("click", closeForm);
-  $("cancel").addEventListener("click", closeForm);
+  $("add-button").addEventListener("click", () => openForm(null));
+  $("back").addEventListener("click", leaveForm);
+  $("cancel").addEventListener("click", leaveForm);
+  $("show-argus").addEventListener("click", () => send({ type: "open_argus" }));
+  $("delete").addEventListener("click", () => askToDelete(true));
+  $("delete-no").addEventListener("click", () => askToDelete(false));
+  $("delete-yes").addEventListener("click", () => change({ old: form.rule.domain, new: null }));
+  for (const scope of document.querySelectorAll('input[name="scope"]')) scope.addEventListener("change", renderChange);
   $("site").addEventListener("input", renderScope);
   $("other-ip").addEventListener("click", () => {
     $("add-ip").hidden = false;
@@ -397,6 +606,9 @@ async function start() {
     send({ type: "connect" }).catch(() => {});
   }
   await load();
+  // "2 min ago" gets older.
+  setInterval(renderNote, 15000);
+  if (DEMO) globalThis.ArgusDemo.show(DEMO, { openForm, askToDelete, sites: () => A.knownSites(store) });
 }
 
 start();

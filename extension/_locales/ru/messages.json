@@ -144,7 +144,7 @@
     "message": "Выключенное здесь действует только в этом браузере."
   },
   "rulesFromLastContact": {
-    "message": "Правила — из последней связи с Argus. Пока он не ответит, эти сайты закрыты."
+    "message": "Правила — из последней связи с Argus."
   },
   "fits": {
     "message": "подходит"
@@ -278,9 +278,6 @@
   "openSite": {
     "message": "Открыть $1"
   },
-  "browserUnprotected": {
-    "message": "$1 нет среди программ под защитой Argus. Если туннель включён не для всей системы, сайты могут видеть ваш настоящий адрес, даже когда выход подходит. Добавьте браузер в Argus."
-  },
   "siteOpenUnprotected": {
     "message": "Выход Argus подходит, но браузер не под защитой"
   },
@@ -289,5 +286,89 @@
   },
   "refused": {
     "message": "Браузер запустил другую копию Argus, а не ту, что работает. Argus исправляет это сам, и расширение скоро попробует снова. Если не поможет, перезапустите браузер."
+  },
+  "exitChecked": {
+    "message": "выход проверен $1"
+  },
+  "justNow": {
+    "message": "только что"
+  },
+  "unprotectedShort": {
+    "message": "$1 не под защитой Argus"
+  },
+  "unprotectedDetails": {
+    "message": "Если туннель включён не для всей системы, сайты могут видеть ваш настоящий адрес, даже когда выход подходит. Добавьте браузер в Argus."
+  },
+  "closedUntilStart": {
+    "message": "Закрыты до запуска Argus"
+  },
+  "closedWithoutArgus": {
+    "message": "Закрыты без связи с Argus"
+  },
+  "sites_one": {
+    "message": "$1 сайт"
+  },
+  "sites_few": {
+    "message": "$1 сайта"
+  },
+  "sites_many": {
+    "message": "$1 сайтов"
+  },
+  "sites_other": {
+    "message": "$1 сайта"
+  },
+  "openOffHereOne": {
+    "message": "$1 выключен в этом браузере и открывается."
+  },
+  "openOffHereMany": {
+    "message": "$1 выключены в этом браузере и открываются."
+  },
+  "byRuleFor": {
+    "message": "По правилу для $1"
+  },
+  "editRule": {
+    "message": "Изменить правило для $1"
+  },
+  "changeRule": {
+    "message": "Изменить правило"
+  },
+  "save": {
+    "message": "Сохранить"
+  },
+  "waitsForArgus": {
+    "message": "подтвердите в Argus"
+  },
+  "wasSeen": {
+    "message": "был $1"
+  },
+  "strangeExit": {
+    "message": "Argus не встречал выход $1. Может, опечатка?"
+  },
+  "useCurrent": {
+    "message": "Взять нынешний, $1"
+  },
+  "deleteRule": {
+    "message": "Удалить правило"
+  },
+  "deleteYes": {
+    "message": "Удалить"
+  },
+  "deleteNo": {
+    "message": "Оставить"
+  },
+  "confirmInArgus": {
+    "message": "Подтвердите в окне Argus"
+  },
+  "confirmInArgusText": {
+    "message": "С этим изменением сайт будет открываться чаще, чем сейчас, поэтому Argus спрашивает вас сам. Без ответа всё останется как было."
+  },
+  "showArgus": {
+    "message": "Показать окно Argus"
+  },
+  "deleteTitle": {
+    "message": "Удалить правило для $1?"
+  },
+  "deleteText": {
+    "message": "Сайт будет открываться при любом выходе. Argus попросит подтвердить это в своём окне."
   }
 }

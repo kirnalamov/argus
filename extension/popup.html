@@ -9,7 +9,7 @@
 
 <main class="popup" id="main-view">
   <header class="top">
-    <img src="images/eye.png" alt="">
+    <img src="images/eye.png" alt="" id="logo">
     <h1>Argus</h1>
     <button type="button" class="icon-button push" id="open-argus" data-i18n-label="openArgus">
       <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3h4v4"/><path d="M13 3 7.5 8.5"/><path d="M11 9.5V13H3V5h3.5"/></svg>
@@ -31,7 +31,14 @@
     </div>
   </section>
 
-  <p class="warning" id="unprotected" role="note" hidden></p>
+  <details class="warning" id="unprotected" hidden>
+    <summary>
+      <svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2 14.5 13.5h-13z"/><path d="M8 6.5v3"/><path d="M8 11.6v.1"/></svg>
+      <span id="unprotected-short"></span>
+      <svg class="turn" aria-hidden="true" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4.5 6 7.5l3-3"/></svg>
+    </summary>
+    <p data-i18n="unprotectedDetails"></p>
+  </details>
 
   <section class="panel" id="no-argus" hidden>
     <p id="no-argus-text"></p>
@@ -47,6 +54,7 @@
   <section class="section grow" id="rules-section">
     <div class="list-head">
       <h2 class="caps" id="rules-title"></h2>
+      <span class="muted small-text" id="closed-count" hidden></span>
       <button type="button" class="small-button" id="add-button">
         <svg aria-hidden="true" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6 1.5v9M1.5 6h9"/></svg>
         <span data-i18n="addSite"></span>
@@ -63,43 +71,65 @@
     <button type="button" class="icon-button" id="back" data-i18n-label="back">
       <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10 3 5 8l5 5"/></svg>
     </button>
-    <h1 data-i18n="newRule"></h1>
+    <h1 id="form-title" tabindex="-1"></h1>
   </header>
   <form class="form" id="add-form" novalidate>
-    <div class="field">
-      <label for="site" class="caps" data-i18n="site"></label>
-      <input id="site" class="text-input" type="text" spellcheck="false" autocomplete="off" placeholder="github.com">
-    </div>
-    <fieldset>
-      <legend class="caps" data-i18n="whichAddresses"></legend>
-      <div class="choices">
-        <label class="choice">
-          <input type="radio" name="scope" value="all" checked>
-          <span class="choice-text"><span class="choice-name" id="scope-all"></span><span class="muted" id="scope-all-detail"></span></span>
-        </label>
-        <label class="choice">
-          <input type="radio" name="scope" value="one">
-          <span class="choice-text"><span class="choice-name" id="scope-one"></span><span class="muted" data-i18n="scopeOneDetail"></span></span>
-        </label>
+    <div class="form-body" id="form-body">
+      <div class="field">
+        <label for="site" class="caps" data-i18n="site"></label>
+        <input id="site" class="text-input" type="text" spellcheck="false" autocomplete="off" placeholder="github.com">
       </div>
-    </fieldset>
-    <fieldset>
-      <legend class="caps" data-i18n="allowedExits"></legend>
-      <div class="choices" id="exits">
-        <div class="add-ip" id="add-ip" hidden>
-          <input class="text-input small numbers" id="new-ip" type="text" spellcheck="false" placeholder="203.0.113.7">
-          <button type="button" class="small-button" id="new-ip-add" data-i18n="add"></button>
+      <fieldset>
+        <legend class="caps" data-i18n="whichAddresses"></legend>
+        <div class="choices">
+          <label class="choice">
+            <input type="radio" name="scope" value="all" checked>
+            <span class="choice-text"><span class="choice-name" id="scope-all"></span><span class="muted small-text" id="scope-all-detail"></span></span>
+          </label>
+          <label class="choice">
+            <input type="radio" name="scope" value="one">
+            <span class="choice-text"><span class="choice-name" id="scope-one"></span><span class="muted small-text" data-i18n="scopeOneDetail"></span></span>
+          </label>
         </div>
-        <button type="button" class="choice center link" id="other-ip">
-          <svg aria-hidden="true" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6 1.5v9M1.5 6h9"/></svg>
-          <span data-i18n="otherAddress"></span>
-        </button>
+      </fieldset>
+      <fieldset>
+        <legend class="caps" data-i18n="allowedExits"></legend>
+        <div class="choices" id="exits">
+          <div class="add-ip" id="add-ip" hidden>
+            <input class="text-input small numbers" id="new-ip" type="text" spellcheck="false" placeholder="203.0.113.7" data-i18n-label="otherAddress">
+            <button type="button" class="small-button" id="new-ip-add" data-i18n="add"></button>
+          </div>
+          <button type="button" class="choice center link" id="other-ip">
+            <svg aria-hidden="true" width="14" height="14" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M6 1.5v9M1.5 6h9"/></svg>
+            <span data-i18n="otherAddress"></span>
+          </button>
+        </div>
+      </fieldset>
+      <div id="delete-box">
+        <button type="button" class="text-button red" id="delete" data-i18n="deleteRule"></button>
       </div>
-    </fieldset>
+    </div>
+    <div class="hint" id="strange" role="status" hidden>
+      <span id="strange-text"></span>
+      <button type="button" class="text-button" id="strange-fix"></button>
+    </div>
     <p class="error" id="add-error" role="alert" hidden></p>
-    <div class="actions">
-      <button type="submit" class="main-button" id="add-submit" data-i18n="add"></button>
+    <div class="actions" id="actions">
+      <button type="submit" class="main-button" id="add-submit"></button>
       <button type="button" class="plain-button" id="cancel" data-i18n="cancel"></button>
+    </div>
+    <div class="panel asking" id="delete-ask" role="group" aria-labelledby="delete-title" hidden>
+      <strong id="delete-title"></strong>
+      <p data-i18n="deleteText"></p>
+      <div class="actions">
+        <button type="button" class="main-button red-button" id="delete-yes" data-i18n="deleteYes"></button>
+        <button type="button" class="plain-button" id="delete-no" data-i18n="deleteNo"></button>
+      </div>
+    </div>
+    <div class="panel waiting" id="waiting" role="status" hidden>
+      <strong data-i18n="confirmInArgus"></strong>
+      <p data-i18n="confirmInArgusText"></p>
+      <button type="button" class="plain-button" id="show-argus" data-i18n="showArgus"></button>
     </div>
   </form>
 </main>

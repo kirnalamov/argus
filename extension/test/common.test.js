@@ -38,6 +38,83 @@ test("the most specific rule wins", () => {
   assert.strictEqual(A.ruleFor([all, slack], "example.com"), null);
 });
 
+const rich = {
+  ...agent(NL),
+  sites: [github, slack],
+  exits: [NL, { ...DE, seen: 1000 }, { ip: "192.0.2.5", country: "FR", app: true }],
+};
+
+test("the form of a rule starts with the rule, of a new one with the site and the current exit", () => {
+  const fresh = A.formFor(null, "gist.github.com", rich);
+  assert.strictEqual(fresh.typed, "gist.github.com");
+  assert.ok(fresh.all);
+  assert.deepStrictEqual(fresh.exits.map((exit) => exit.chosen), [true, false, false]);
+  const edited = A.formFor(slack, "github.com", rich);
+  assert.strictEqual(edited.typed, "app.slack.com");
+  assert.ok(!edited.all);
+  assert.deepStrictEqual(edited.exits.map((exit) => exit.chosen), [false, true, false]);
+  assert.ok(edited.exits[0].now && !edited.exits[1].now);
+  // An exit that Argus does not offer is there because the rule has it.
+  const odd = { ...github, exits: [{ ip: "192.0.2.99", country: null }] };
+  assert.ok(A.formFor(odd, null, rich).exits.some((exit) => exit.ip === "192.0.2.99" && exit.chosen));
+  assert.ok(A.formFor(null, null, rich).typed === "");
+});
+
+test("a form that is left alone changes nothing", () => {
+  const deep = { domain: "gist.github.com", subdomains: true, exits: [DE, NL] };
+  for (const rule of [github, slack, deep]) {
+    assert.ok(A.sameSite(rule, A.siteFrom(A.formFor(rule, null, rich), rule)), rule.domain);
+  }
+});
+
+test("another domain, scope or exit is a change, another order is not", () => {
+  const both = { ...github, exits: [NL, DE] };
+  assert.ok(A.sameSite(both, { ...github, exits: [DE, { ...NL, country: null }] }));
+  assert.ok(!A.sameSite(both, github));
+  assert.ok(!A.sameSite(github, { ...github, exits: [DE] }));
+  assert.ok(!A.sameSite(github, { ...github, subdomains: false }));
+  assert.ok(!A.sameSite(github, { ...github, domain: "gitlab.com" }));
+  // A new rule for everything is for the name the site is known by.
+  const form = { typed: "app.slack.com", all: true, exits: [{ ...NL, chosen: true }, { ...DE, chosen: false }] };
+  assert.deepStrictEqual(A.siteFrom(form, slack), { domain: "slack.com", subdomains: true, exits: [NL] });
+});
+
+test("an exit that only this rule names may be a typing error", () => {
+  const form = (rule) => A.formFor(rule, null, rich);
+  const typo = { ...github, exits: [{ ip: "203.0.113.17", country: null }] };
+  assert.strictEqual(A.strangeExit(form(typo), typo, rich).ip, "203.0.113.17");
+  assert.strictEqual(A.strangeExit(form(github), github, rich), null);
+  // Seen before, or in the rule of an app.
+  assert.strictEqual(A.strangeExit(form(slack), slack, rich), null);
+  const app = { ...github, exits: [{ ip: "192.0.2.5", country: "FR" }] };
+  assert.strictEqual(A.strangeExit(form(app), app, rich), null);
+  // In another rule too.
+  const twice = { ...rich, sites: [typo, { ...slack, exits: typo.exits }] };
+  assert.strictEqual(A.strangeExit(A.formFor(typo, null, twice), typo, twice), null);
+});
+
+test("only an address passes for one", () => {
+  for (const good of ["203.0.113.7", "2001:db8::1", "::ffff:203.0.113.7"]) assert.ok(A.isAddress(good), good);
+  for (const bad of ["203.0.113", "203.0.113.256", "203.0.113.07", "1.2.3.4.5", "abc", "20:3", ":", ""]) {
+    assert.ok(!A.isAddress(bad), bad);
+  }
+});
+
+test("a time is told in words", async (t) => {
+  t.mock.method(globalThis, "fetch", async (url) => ({
+    json: async () => JSON.parse(fs.readFileSync(path.join(__dirname, "..", url), "utf8")),
+  }));
+  await A.useLanguage("ru");
+  assert.strictEqual(A.ago(1000, 1010), "только что");
+  assert.strictEqual(A.ago(1000, 1000 + 125), "2 мин назад");
+  assert.strictEqual(A.ago(1000, 1000 + 3 * 3600), "3 ч назад");
+  assert.strictEqual(A.ago(1000, 900), "только что");
+  assert.strictEqual(A.counted("sites", 1), "1 сайт");
+  assert.strictEqual(A.counted("sites", 3), "3 сайта");
+  assert.strictEqual(A.counted("sites", 5), "5 сайтов");
+  await A.useLanguage(null);
+});
+
 test("a site opens only at its exits, and only while the exit is known", () => {
   assert.strictEqual(A.verdict(store(agent(NL)), github), "open");
   assert.strictEqual(A.verdict(store(agent(DE)), github), "wrong");
@@ -141,6 +218,23 @@ test("the closing rules match the site and nothing else", () => {
   assert.ok(exact.test("https://app.slack.com/client"));
   assert.ok(!exact.test("https://files.app.slack.com/"));
   assert.ok(!exact.test("https://slack.com/"));
+});
+
+test("a site that may open stays open below a closed one", () => {
+  const gist = { domain: "gist.github.com", subdomains: false, exits: [DE] };
+  const rules = A.blockRules([github], "page", [gist, slack]);
+  // Nothing for slack, which no closed site covers.
+  assert.strictEqual(rules.length, 4);
+  const allows = rules.filter((rule) => rule.action.type === "allow");
+  assert.deepStrictEqual(allows.map((rule) => Boolean(rule.condition.resourceTypes)), [true, false]);
+  for (const rule of allows) {
+    assert.ok(rule.priority > rules[0].priority);
+    assert.ok(new RegExp(rule.condition.regexFilter).test("https://gist.github.com/x"));
+    assert.ok(!new RegExp(rule.condition.regexFilter).test("https://github.com/x"));
+  }
+  assert.strictEqual(new Set(rules.map((rule) => rule.id)).size, 4);
+  // The other way round, the closed one wins below the open one.
+  assert.strictEqual(A.blockRules([gist], "page", [github]).length, 2);
 });
 
 test("a subdomain belongs to the name it is known by", () => {

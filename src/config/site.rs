@@ -60,6 +60,12 @@ impl SiteRule {
     }
 }
 
+/// The rule that decides about a host: the most specific one, if several cover it.
+pub fn rule_for<'a>(sites: &'a [SiteRule], host: &str) -> Option<&'a SiteRule> {
+    let covering = sites.iter().filter(|rule| rule.covers(host));
+    covering.max_by_key(|rule| rule.domain.len())
+}
+
 /// What a user typed or a browser sent, as a host name the way rules store it:
 /// `https://App.Slack.com/client` becomes `app.slack.com`.
 pub fn normalize_domain(text: &str) -> Result<String, String> {
