@@ -39,6 +39,7 @@ src/
   config/site.rs              rules for sites, which the browser extension enforces
   backend.rs                  SecurityBackend trait, secure_launch()
   browser.rs                  the browser extension: what it learns, the native messaging host
+  browser/extension.rs        the browser extension, built in
   browser/change.rs           what a change of a site rule opens, and so whether to ask
   console.rs                  from a terminal command to the program it really runs
   supervisor.rs               the state machine below
@@ -71,6 +72,7 @@ src/
   windows_backend/console.rs      copies of interpreters, commands, the system PATH
   windows_backend/console_pipe.rs the command in a terminal asks the running Argus
   windows_backend/pipe.rs         named pipes of the running Argus, and how clients trust them
+  windows_backend/extension.rs    puts the browser extension into its folder
   windows_backend/browser_pipe.rs the browser extension asks the running Argus
   gui.rs                      window, tabs and the app's life cycle
   gui/controller.rs           owns the supervisor and the config file
@@ -559,6 +561,13 @@ pipe `\\.\pipe\argus-browser` of the running Argus and back. The pipe works like
 one of console programs (`windows_backend/pipe.rs`): it belongs to the administrators,
 the host checks that, and Argus answers only Argus.exe itself, run by the user of the
 desktop.
+
+**Where the extension is.** Its files are built into Argus.exe (`browser/extension.rs`).
+Setup and every start with administrator rights write them to
+`%ProgramFiles%\Argus\extension`, or to `%ProgramData%\argus\extension` if Argus is not
+installed (`windows_backend/extension.rs`). The browser loads that folder unpacked, so only
+administrators may change it. The manifest gets the version of Argus, since browsers keep a
+background script until the version of its extension changes. Removing Argus removes both.
 
 **Registration.** Browsers start the file that a manifest names, and find the manifest
 through a key in the registry. Argus answers only its own file, so whichever Argus

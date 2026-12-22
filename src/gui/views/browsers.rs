@@ -9,13 +9,12 @@ use eframe::egui::{
 };
 
 use super::{Action, Dashboard, copy_button, countries, entry, file_name, scroll};
+use crate::browser::extension::MANIFEST;
 use crate::config::{Config, SavedIp, SiteRule, normalize_domain, same_image};
 use crate::geo_sync::{ExitLocation, country_name};
 use crate::gui::theme::{self, AMBER, GREEN, LINE, MUTED, PANEL, RED, STRONG_LINE, TEXT};
 use crate::supervisor::{AgentState, Status};
 
-/// The repository as an archive. The extension is the folder `extension` in it.
-const ARCHIVE: &str = "https://github.com/kirnalamov/argus/archive/refs/heads/main.zip";
 /// How the extension is installed and used.
 const INSTRUCTIONS: &str =
     "https://github.com/kirnalamov/argus/blob/main/extension/README.md#install";
@@ -503,22 +502,38 @@ impl Dashboard {
         let modal = Modal::new(Id::unique("browser help"))
             .backdrop_color(Color32::from_black_alpha(150))
             .frame(frame);
+        #[cfg(windows)]
+        let folder = crate::windows_backend::extension_folder().unwrap_or_default();
+        #[cfg(not(windows))]
+        let folder = PathBuf::new();
+        let manifest = folder.join(MANIFEST);
+        let there = manifest.is_file();
         let (mut closed, mut page) = (false, None);
         let response = modal.show(ctx, |ui| {
-            ui.set_width(600.0);
+            ui.set_width(620.0);
             ui.label(theme::heading(
                 tf!("The Argus extension in {name}", name),
                 20.0,
             ));
             ui.add_space(10.0);
-            step(ui, 1, t!("Download the archive and unpack it into a folder that stays: the browser reads the extension from there. The extension is the folder “extension” inside."));
+            step(ui, 1, t!("The extension comes with Argus, there is nothing to download. Copy the path to it:"));
             ui.horizontal(|ui| {
                 ui.add_space(STEP);
-                if ui.add(theme::quiet(t!("Download the archive"))).clicked() {
-                    page = Some(ARCHIVE);
+                let path = if number == FIREFOX { &manifest } else { &folder };
+                let path = path.display().to_string();
+                ui.label(RichText::new(&path).monospace().size(14.0));
+                copy_button(ui, t!("Copy"), &path);
+            });
+            ui.horizontal(|ui| {
+                ui.add_space(STEP);
+                if !there {
+                    let text = t!("The folder is not there yet. Argus makes it when it runs with administrator rights.");
+                    ui.label(RichText::new(text).color(AMBER));
+                } else if theme::link(ui, t!("Open the folder")).clicked() {
+                    page = Some(folder.display().to_string());
                 }
                 if theme::link(ui, t!("Instructions on GitHub")).clicked() {
-                    page = Some(INSTRUCTIONS);
+                    page = Some(INSTRUCTIONS.to_owned());
                 }
             });
             step(ui, 2, &tf!("Open this address in {name}:", name));
@@ -528,10 +543,10 @@ impl Dashboard {
                 copy_button(ui, t!("Copy"), address);
             });
             if number == FIREFOX {
-                step(ui, 3, t!("Press “Load Temporary Add-on…” and choose the file manifest.json in the folder “extension”."));
+                step(ui, 3, t!("Press “Load Temporary Add-on…” and paste the path from step 1 into the line “File name”."));
                 step(ui, 4, t!("Firefox forgets such an extension when it closes: load it again after every start."));
             } else {
-                step(ui, 3, t!("Switch on “Developer mode”, press “Load unpacked” and choose the folder “extension”."));
+                step(ui, 3, t!("Switch on “Developer mode”, press “Load unpacked” and paste the path from step 1 into the line “Folder”."));
                 step(ui, 4, t!("Pin the eye of Argus to the toolbar of the browser: a click on it shows the exit and the rules."));
             }
             step(ui, 5, t!("Argus must be running. Within a minute, the card of the browser on this page says “Connected”."));
@@ -539,7 +554,7 @@ impl Dashboard {
             closed = ui.add(theme::primary(t!("Understood"))).clicked();
         });
         if let Some(page) = page {
-            self.open_page(ctx, page);
+            self.open_page(ctx, &page);
         }
         if closed || response.should_close() {
             self.browsers_ui.help = None;

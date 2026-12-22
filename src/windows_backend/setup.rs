@@ -126,6 +126,7 @@ pub fn set_up(with_windows: bool) -> Result<bool> {
         Ok(())
     });
     let result = installed.and_then(|()| {
+        super::extension::place_or_warn();
         make_shortcut(&shortcut()?, &program)?;
         list(HKEY_LOCAL_MACHINE, LIST, &program)?;
         if with_windows {
@@ -172,6 +173,7 @@ pub fn remove(with_settings: bool) -> Result<()> {
     need_administrator()?;
     close_running()?;
     super::browser_host::unregister()?;
+    super::extension::remove()?;
     // Argus may have been cut off earlier, with the time zone of the exit still set.
     crate::platform_backend()?.restore_environment()?;
     autostart::delete_task()?;

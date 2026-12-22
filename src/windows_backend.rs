@@ -9,6 +9,7 @@ mod console_pipe;
 mod elevation;
 mod environment;
 mod events;
+mod extension;
 mod instance;
 mod listener;
 mod network;
@@ -30,6 +31,7 @@ pub use console_pipe::{
 pub use elevation::{
     check_protected, create_protected_directory, is_refusal, restart_elevated, run_elevated,
 };
+pub use extension::extension_folder;
 pub use instance::{Calls, Instance, claim_instance};
 pub use network::{address_of, addresses_of, is_physical, traffic_of};
 pub use package::{installed_package, package_executable};

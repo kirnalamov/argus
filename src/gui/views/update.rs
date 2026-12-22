@@ -121,7 +121,8 @@ impl Dashboard {
         }
     }
 
-    /// Only pages of Argus: its releases, which the check made sure of, or fixed ones.
+    /// Only pages of Argus: its releases, which the check made sure of, or fixed ones, and
+    /// the folder of the browser extension.
     pub(super) fn open_page(&mut self, ctx: &egui::Context, page: &str) {
         #[cfg(windows)]
         if let Err(error) = crate::windows_backend::open_in_browser(page) {

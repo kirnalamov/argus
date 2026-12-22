@@ -42,35 +42,39 @@ newer) and Firefox 128 or newer. It is Manifest V3 and needs no build step.
 
 The same steps are in Argus: “Browsers” → “How to install”.
 
-1. **Get the extension.** Download
-   [this repository as an archive](https://github.com/kirnalamov/argus/archive/refs/heads/main.zip)
-   and unpack it into a folder that stays: the browser reads the extension from there at
-   every start. The extension is the folder `extension` inside.
-
-2. **Start Argus**, with administrator rights as usual. It registers
+1. **Install and start Argus**, with administrator rights as usual. The extension comes
+   with it and needs no download: it is in `C:\Program Files\Argus\extension`, or in
+   `C:\ProgramData\argus\extension` if you run Argus without installing it. Argus registers
    itself with Chrome, Edge, Brave, Chromium and Firefox for the user of the desktop, so
    that they start this very file for the extension. If another copy of Argus was
    registered, for example a build of your own, the running one takes over. Removing
    Argus takes the registration back.
 
-3. **Chrome, Edge, Brave:** open `chrome://extensions` (`edge://extensions` in Edge),
-   switch on developer mode, choose **Load unpacked** and pick the `extension` folder.
+2. **Chrome, Edge, Brave:** open `chrome://extensions` (`edge://extensions` in Edge),
+   switch on developer mode, choose **Load unpacked** and paste the path of
+   that folder into the line “Folder”.
    The key in `manifest.json` keeps the id at `jeemkeomifchlmkidbpoabilmknopjmm`, which
    the registered host expects.
 
    Pin the eye of Argus to the toolbar.
 
    **Firefox:** open `about:debugging#/runtime/this-firefox`, choose **Load Temporary
-   Add-on…** and pick `extension\manifest.json`. A temporary add-on goes when Firefox
+   Add-on…** and pick `manifest.json` in that folder. A temporary add-on goes when Firefox
    closes. If sites are not closed, allow the extension to access all sites in
    `about:addons` → Argus → Permissions.
 
-4. **Check the link.** Within a minute, the page “Browsers” in Argus says “Connected” for
+3. **Check the link.** Within a minute, the page “Browsers” in Argus says “Connected” for
    this browser, and a click on the eye shows the exit.
 
-To update the extension, put the new files into the same folder and press the reload
-button of Argus on the page of extensions. To remove it, use the same page. The rules stay
-in Argus.
+A new version of Argus brings its extension into the same folder. The browser takes it at
+its next start, or when you press the reload button of Argus on the page of extensions.
+To remove the extension from a browser, use the same page. The rules stay in Argus.
+
+The browsers do not let a program add an extension by itself unless it comes from their
+stores, so step 2 remains.
+
+To work on the extension, load the folder `extension` of this repository instead. The key
+in its manifest gives it the same id.
 
 If the popup says that the browser started another copy of Argus, a host from before is
 still running. Argus has corrected the registration by then; reload the extension or

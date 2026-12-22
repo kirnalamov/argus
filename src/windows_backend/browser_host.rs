@@ -37,9 +37,10 @@ fn folder() -> Result<PathBuf> {
         .join("browser"))
 }
 
-/// Registers this Argus on a thread of its own: it must never hold up the protection.
+/// Puts the extension into its folder and registers this Argus, on a thread of its own: it must never hold up the protection.
 pub(super) fn register_at_start() {
     std::thread::spawn(|| {
+        super::extension::place_or_warn();
         // Started with Windows, Argus may be there before the desktop is.
         let mut tries = 60;
         while tries > 0 && desktop_user_sid().is_err() {

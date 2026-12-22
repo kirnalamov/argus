@@ -12,6 +12,7 @@
 //! it only closes more, and to note that a site is no longer checked in one browser.
 
 mod change;
+pub mod extension;
 pub mod host;
 
 use std::io::{self, BufRead, BufReader, Read, Write};
