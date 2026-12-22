@@ -138,8 +138,11 @@ helpers = [
 # A site that the browser extension of Argus opens only at certain exits. Elsewhere,
 # and while Argus cannot be reached, the browser shows a page from Argus instead. Add
 # rules from the extension rather than by hand. `subdomains` (default true) also covers
-# every name below `domain`; an empty `allowed_ips` keeps the site closed.
+# every name below `domain`. The site opens at every address in `allowed_ips` and at every
+# exit in `allowed_countries`, once Argus has checked where the exit is; with neither it
+# stays closed.
 # [[site]]
 # domain = "github.com"
 # subdomains = true
 # allowed_ips = [{ ip = "203.0.113.7", country = "NL" }]
+# allowed_countries = ["DE"]

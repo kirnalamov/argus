@@ -32,10 +32,32 @@
     return found;
   }
 
+  /** The countries of a rule, which an older Argus does not send. */
+  function countriesOf(site) {
+    return site.countries || [];
+  }
+
+  /** Whether a site may open at an exit that Argus has checked. */
+  function allows(site, exit) {
+    return (
+      site.exits.some((one) => one.ip === exit.ip) || (Boolean(exit.country) && countriesOf(site).includes(exit.country))
+    );
+  }
+
+  /**
+   * Whether Argus could not read its settings: they are damaged, or a newer Argus wrote
+   * them. Its list of rules is empty then, which must not open the sites. An Argus that
+   * does not say so is taken at its word only while it knows the exit.
+   */
+  function unread(agent) {
+    if (agent.settings_read === undefined) return agent.sites.length === 0 && !agent.exit_known;
+    return !agent.settings_read;
+  }
+
   /** The rules as last heard from Argus, also while it cannot be reached. */
   function knownSites(store) {
     const agent = store.link && store.link.agent;
-    if (agent) return agent.sites;
+    if (agent && !unread(agent)) return agent.sites;
     return (store.known && store.known.sites) || [];
   }
 
@@ -54,8 +76,8 @@
     const link = store.link;
     if (!link || !link.connected || !link.agent) return "no_argus";
     const agent = link.agent;
-    if (!agent.exit_known || !agent.exit) return "checking";
-    return site.exits.some((exit) => exit.ip === agent.exit.ip) ? "open" : "wrong";
+    if (unread(agent) || !agent.exit_known || !agent.exit) return "checking";
+    return allows(site, agent.exit) ? "open" : "wrong";
   }
 
   /**
@@ -79,7 +101,8 @@
 
   /**
    * What the form of a rule starts with: the rule itself, or for a new one the site and
-   * the current exit. The exits are those Argus offers and those of the rule.
+   * the current exit. The exits are those Argus offers and those of the rule; countries
+   * are listed only once the rule has them.
    */
   function formFor(rule, host, agent) {
     const now = agent && agent.exit_known && agent.exit ? agent.exit.ip : null;
@@ -92,6 +115,7 @@
       typed: rule ? rule.domain : host || "",
       all: rule ? rule.subdomains : true,
       exits: offered.map((exit) => ({ ...exit, chosen: chosen(exit.ip), now: exit.ip === now })),
+      countries: (rule ? countriesOf(rule) : []).map((code) => ({ code, chosen: true })),
     };
   }
 
@@ -109,12 +133,13 @@
       domain: form.all ? wideDomain(form.typed, rule) : form.typed,
       subdomains: form.all,
       exits: form.exits.filter((exit) => exit.chosen).map(({ ip, country }) => ({ ip, country: country || null })),
+      countries: form.countries.filter((country) => country.chosen).map(({ code }) => code),
     };
   }
 
   /** Whether two rules do the same. The order of the exits says nothing. */
   function sameSite(one, other) {
-    const exits = (site) => site.exits.map((exit) => exit.ip).sort().join(" ");
+    const exits = (site) => [...site.exits.map((exit) => exit.ip), ...countriesOf(site)].sort().join(" ");
     return one.domain === other.domain && one.subdomains === other.subdomains && exits(one) === exits(other);
   }
 
@@ -299,6 +324,44 @@
   const GLOBE =
     '<svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="8" cy="8" r="6.2"/><path d="M1.8 8h12.4M8 1.8c4 4 4 8.4 0 12.4M8 1.8c-4 4-4 8.4 0 12.4"/></svg>';
 
+  /** Not countries of their own, though they have a flag. */
+  const NO_COUNTRIES = ["AC", "CP", "CQ", "DG", "EA", "EU", "IC", "TA", "UN"];
+
+  /** Codes and names of all countries, sorted by name. */
+  function countries() {
+    const list = FLAG_CODES.filter((code) => !NO_COUNTRIES.includes(code)).map((code) => ({
+      code,
+      name: countryName(code),
+    }));
+    return list.sort((one, other) => one.name.localeCompare(other.name, language()));
+  }
+
+  /** The code of a country typed by its name or code, or null. */
+  function countryNamed(text) {
+    const typed = text.trim().toLowerCase();
+    const found = countries().find(({ code, name }) => name.toLowerCase() === typed || code.toLowerCase() === typed);
+    return found ? found.code : null;
+  }
+
+  /** The exits a rule allows, in words: "203.0.113.7 or in Germany". */
+  function needs(site) {
+    const places = countriesOf(site).map((code) => message("inCountry", [countryName(code)]));
+    const all = [...site.exits.map((exit) => exit.ip), ...places];
+    if (all.length < 2) return all.join("");
+    // Addresses alone stay a plain list.
+    if (!places.length) return all.join(", ");
+    return all.slice(0, -1).join(", ") + " " + message("or") + " " + all[all.length - 1];
+  }
+
+  /** The first thing a rule allows, for one line: `{ text, country, more }`, or null. */
+  function firstNeed(site) {
+    const countries = countriesOf(site);
+    const more = site.exits.length + countries.length - 1;
+    if (site.exits.length) return { text: site.exits[0].ip, country: site.exits[0].country, more };
+    if (countries.length) return { text: countryName(countries[0]), country: countries[0], whole: true, more };
+    return null;
+  }
+
   /** A flag from the sheet, or a globe for an unknown country. */
   function flag(code, height = 12) {
     const element = document.createElement("span");
@@ -333,6 +396,7 @@
   function holdText(store) {
     const link = store.link;
     if (!link || !link.connected || !link.agent) return message("holdNoArgus");
+    if (link.agent.settings_read === false) return message("holdUnread");
     const status = link.agent.status;
     const known = {
       starting: "holdStarting",
@@ -364,6 +428,9 @@
     covers,
     ruleFor,
     knownSites,
+    countriesOf,
+    allows,
+    unread,
     verdict,
     unprotectedBrowser,
     retryDelay,
@@ -384,6 +451,10 @@
     message,
     language,
     countryName,
+    countries,
+    countryNamed,
+    needs,
+    firstNeed,
     ago,
     counted,
     flag,

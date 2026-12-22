@@ -54,6 +54,10 @@ pub struct Snapshot {
     /// When `exit` was last confirmed, in seconds since 1970.
     #[serde(default)]
     pub exit_checked: Option<u64>,
+    /// Whether Argus could read its settings. Otherwise `sites` says nothing, and the
+    /// rules the extension heard last go on closing.
+    #[serde(default)]
+    pub settings_read: bool,
     pub sites: Vec<Site>,
     /// Exits a rule may offer: the current one first, then those that rules name, then
     /// others seen since Argus started.
@@ -133,6 +137,9 @@ pub struct Site {
     pub domain: String,
     pub subdomains: bool,
     pub exits: Vec<Exit>,
+    /// Codes of the countries in which any exit will do.
+    #[serde(default)]
+    pub countries: Vec<String>,
 }
 
 impl From<&Status> for StatusCode {
@@ -168,6 +175,7 @@ impl From<&SiteRule> for Site {
             domain: rule.domain.clone(),
             subdomains: rule.subdomains,
             exits: rule.allowed_ips.iter().map(Exit::from).collect(),
+            countries: rule.allowed_countries.clone(),
         }
     }
 }
@@ -187,7 +195,10 @@ pub fn snapshot(
         app: false,
     });
     // Paused, the browser may not use the tunnel at all; stopped, nobody knows.
-    let exit_known = exit.is_some() && matches!(state.status, Status::Protected | Status::Locked);
+    // Without settings nobody knows the rules either.
+    let exit_known = exit.is_some()
+        && config.is_some()
+        && matches!(state.status, Status::Protected | Status::Locked);
     let rules = config.map_or(&[][..], |config| &config.sites);
     let apps = config.into_iter().flat_map(|config| &config.apps);
     let for_apps = apps.flat_map(|app| &app.allowed_ips).map(|saved| Exit {
@@ -238,6 +249,7 @@ pub fn snapshot(
         exit,
         exit_known,
         exit_checked: state.exit_checked.and_then(unix_seconds),
+        settings_read: config.is_some(),
         sites,
         exits,
         browser: None,
@@ -251,14 +263,17 @@ pub struct NewSite {
     pub domain: String,
     pub subdomains: bool,
     pub exits: Vec<Exit>,
+    /// Codes of the countries in which any exit will do.
+    #[serde(default)]
+    pub countries: Vec<String>,
 }
 
 impl NewSite {
-    /// The rule for the settings. A site needs at least one exit, or it would
-    /// never open.
+    /// The rule for the settings. A site needs at least one exit or country, or it
+    /// would never open.
     pub fn to_rule(&self) -> Result<SiteRule, String> {
         let domain = normalize_domain(&self.domain)?;
-        if self.exits.is_empty() {
+        if self.exits.is_empty() && self.countries.is_empty() {
             return Err(t!("choose at least one exit at which the site opens").into());
         }
         let mut allowed_ips: Vec<SavedIp> = Vec::new();
@@ -271,7 +286,16 @@ impl NewSite {
                 });
             }
         }
-        Ok(SiteRule::new(domain, self.subdomains, allowed_ips))
+        let mut rule = SiteRule::new(domain, self.subdomains, allowed_ips);
+        for country in &self.countries {
+            if !crate::geo_sync::countries().any(|known| known == country) {
+                return Err(tf!("there is no country with the code {}", country));
+            }
+            if !rule.allows_country(country) {
+                rule.allowed_countries.push(country.clone());
+            }
+        }
+        Ok(rule)
     }
 }
 
@@ -584,6 +608,7 @@ mod tests {
             domain = "app.slack.com"
             subdomains = false
             allowed_ips = [{ ip = "198.51.100.24" }]
+            allowed_countries = ["FR"]
             "#,
         )
         .unwrap()
@@ -618,6 +643,10 @@ mod tests {
         let domains: Vec<_> = snapshot.sites.iter().map(|s| s.domain.as_str()).collect();
         assert_eq!(domains, ["github.com", "app.slack.com"]);
         assert!(!snapshot.sites[1].subdomains);
+        assert!(snapshot.settings_read && snapshot.exit_known);
+        let unread = told(&protected(), None);
+        assert!(!unread.settings_read && !unread.exit_known);
+        assert_eq!(snapshot.sites[1].countries, ["FR"]);
         let exits: Vec<_> = snapshot
             .exits
             .iter()
@@ -644,13 +673,17 @@ mod tests {
                 status,
                 ..protected()
             };
-            assert!(!told(&state, None).exit_known, "{:?}", state.status);
+            assert!(
+                !told(&state, Some(&config())).exit_known,
+                "{:?}",
+                state.status
+            );
         }
         let locked = AgentState {
             status: Status::Locked,
             ..protected()
         };
-        assert!(told(&locked, None).exit_known);
+        assert!(told(&locked, Some(&config())).exit_known);
     }
 
     #[test]
@@ -665,6 +698,7 @@ mod tests {
             domain: "https://App.Slack.com/client".into(),
             subdomains: true,
             exits: vec![exit.clone(), exit.clone()],
+            countries: Vec::new(),
         };
         let rule = site.to_rule().unwrap();
         assert_eq!(rule.domain, "app.slack.com");
@@ -674,6 +708,16 @@ mod tests {
             ..site.clone()
         };
         assert!(none.to_rule().is_err());
+        let country = |code: &str| NewSite {
+            countries: vec![code.into(), code.into()],
+            ..none.clone()
+        };
+        assert_eq!(country("DE").to_rule().unwrap().allowed_countries, ["DE"]);
+        assert!(country("XX").to_rule().is_err());
+        // An extension that knows no countries does not send any.
+        let older = r#"{"domain":"github.com","subdomains":true,"exits":[]}"#;
+        let older: NewSite = serde_json::from_str(older).unwrap();
+        assert!(older.to_rule().is_err());
         let bad = NewSite {
             domain: "not a site".into(),
             ..site

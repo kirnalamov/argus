@@ -75,8 +75,59 @@ test("another domain, scope or exit is a change, another order is not", () => {
   assert.ok(!A.sameSite(github, { ...github, subdomains: false }));
   assert.ok(!A.sameSite(github, { ...github, domain: "gitlab.com" }));
   // A new rule for everything is for the name the site is known by.
-  const form = { typed: "app.slack.com", all: true, exits: [{ ...NL, chosen: true }, { ...DE, chosen: false }] };
-  assert.deepStrictEqual(A.siteFrom(form, slack), { domain: "slack.com", subdomains: true, exits: [NL] });
+  const form = { typed: "app.slack.com", all: true, countries: [], exits: [{ ...NL, chosen: true }, { ...DE, chosen: false }] };
+  assert.deepStrictEqual(A.siteFrom(form, slack), {
+    domain: "slack.com",
+    subdomains: true,
+    exits: [NL],
+    countries: [],
+  });
+});
+
+test("rules heard before go on closing while Argus cannot read its settings", () => {
+  const known = { sites: [github], exits: [NL], at: 1 };
+  const kept = (change) => {
+    const state = { known, link: { connected: true, agent: { ...agent(NL), sites: [], ...change } } };
+    const sites = A.knownSites(state);
+    return sites.length ? A.verdict(state, sites[0]) : "no rules";
+  };
+  assert.strictEqual(kept({ settings_read: false, exit_known: false }), "checking");
+  // An older Argus does not say so. It does not know the exit then either.
+  assert.strictEqual(kept({ exit_known: false }), "checking");
+  assert.strictEqual(kept({ exit_known: true }), "no rules");
+  // The last rule was deleted.
+  assert.strictEqual(kept({ settings_read: true, exit_known: false }), "no rules");
+});
+
+test("a site opens at every checked exit in its countries", () => {
+  const dutch = { domain: "github.com", subdomains: true, exits: [], countries: ["NL"] };
+  assert.strictEqual(A.verdict(store(agent(NL)), dutch), "open");
+  assert.strictEqual(A.verdict(store(agent({ ip: "203.0.113.99", country: "NL" })), dutch), "open");
+  assert.strictEqual(A.verdict(store(agent(DE)), dutch), "wrong");
+  assert.strictEqual(A.verdict(store(agent(NL, false)), dutch), "checking");
+  assert.strictEqual(A.verdict(store(agent({ ip: "203.0.113.7", country: null })), dutch), "wrong");
+  // What an older Argus or extension makes of it: no exit fits.
+  assert.strictEqual(A.verdict(store(agent(NL)), { ...dutch, countries: undefined }), "wrong");
+});
+
+test("a country is typed by its name or code and kept by the form", async (t) => {
+  t.mock.method(globalThis, "fetch", async (url) => ({
+    json: async () => JSON.parse(fs.readFileSync(path.join(__dirname, "..", url), "utf8")),
+  }));
+  await A.useLanguage("ru");
+  assert.strictEqual(A.countryNamed(" нидерланды "), "NL");
+  assert.strictEqual(A.countryNamed("de"), "DE");
+  assert.strictEqual(A.countryNamed("EU"), null);
+  assert.strictEqual(A.countryNamed("203.0.113.7"), null);
+  const rule = { ...github, countries: ["DE", "CH"] };
+  assert.strictEqual(A.needs(rule), "203.0.113.7, в стране Германия или в стране Швейцария");
+  assert.deepStrictEqual(A.firstNeed({ ...rule, exits: [] }), { text: "Германия", country: "DE", whole: true, more: 1 });
+  await A.useLanguage(null);
+  const form = A.formFor(rule, null, rich);
+  assert.ok(A.sameSite(rule, A.siteFrom(form, rule)));
+  form.countries[1].chosen = false;
+  assert.deepStrictEqual(A.siteFrom(form, rule).countries, ["DE"]);
+  assert.ok(!A.sameSite(rule, A.siteFrom(form, rule)));
 });
 
 test("an exit that only this rule names may be a typing error", () => {

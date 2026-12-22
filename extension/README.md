@@ -14,7 +14,8 @@ newer) and Firefox 128 or newer. It is Manifest V3 and needs no build step.
 - The popup shows whether the extension is on in this browser, the exit Argus uses and
   its route (tunnel or proxy), the rule for the open site, and all rules.
 - **Add a site** saves a rule in Argus: the site, with or without its subdomains, and
-  the exits at which it opens. Argus writes it to `config.toml` like any other change.
+  the exits at which it opens: addresses, countries or both. A country counts only once
+  Argus has checked that the current exit is there. Argus writes it to `config.toml` like any other change.
 - A click on a rule, or on the open site, opens the rule: other exits, with or without
   subdomains, another site, or no rule at all. A change that only closes more is saved at
   once. One that opens anything, and deleting a rule, must be confirmed in the window of

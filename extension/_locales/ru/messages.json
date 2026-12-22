@@ -189,7 +189,7 @@
     "message": "сейчас"
   },
   "otherAddress": {
-    "message": "Другой адрес"
+    "message": "Другой IP или страна"
   },
   "add": {
     "message": "Добавить"
@@ -198,7 +198,7 @@
     "message": "Отмена"
   },
   "notAnAddress": {
-    "message": "«$1» — не IP-адрес"
+    "message": "«$1» — не IP-адрес и не страна"
   },
   "needsDomain": {
     "message": "Введите сайт, например github.com"
@@ -370,5 +370,23 @@
   },
   "deleteText": {
     "message": "Сайт будет открываться при любом выходе. Argus попросит подтвердить это в своём окне."
+  },
+  "inCountry": {
+    "message": "в стране $1"
+  },
+  "or": {
+    "message": "или"
+  },
+  "anyExit": {
+    "message": "любой выход"
+  },
+  "addressOrCountry": {
+    "message": "$1 или $2"
+  },
+  "switchExitCountry": {
+    "message": "Выберите в клиенте туннеля выход $1. Сайт откроется сам, как только Argus его проверит."
+  },
+  "holdUnread": {
+    "message": "Argus не смог прочитать свои настройки, поэтому сайты с правилами закрыты"
   }
 }

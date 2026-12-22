@@ -174,6 +174,12 @@ impl Browsers {
         }
     }
 
+    /// Where Argus itself has found an exit to be, now or since it started.
+    pub fn checked_country(&self, ip: IpAddr) -> Option<String> {
+        let mut checked = self.current.iter().chain(&self.seen);
+        checked.find(|exit| exit.ip == ip)?.country.clone()
+    }
+
     pub fn asks(&self) -> Vec<Ask> {
         self.asks.try_iter().collect()
     }
@@ -316,6 +322,9 @@ mod tests {
         let seen: Vec<_> = browsers.seen.iter().map(|e| e.ip.to_string()).collect();
         assert_eq!(seen, ["203.0.113.7", "198.51.100.24"]);
         assert!(browsers.seen.iter().all(|exit| exit.seen.is_some()));
+        let country = |ip: &str| browsers.checked_country(ip.parse().unwrap());
+        assert_eq!(country("203.0.113.7").as_deref(), Some("NL"));
+        assert_eq!(country("192.0.2.1"), None);
     }
 
     #[test]

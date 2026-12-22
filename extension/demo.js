@@ -23,6 +23,7 @@ globalThis.ArgusDemo = function (name) {
     exit,
     exit_known: status === "protected",
     exit_checked: now - 125,
+    settings_read: true,
     sites,
     exits: [NL, { ...DE, seen: now - 3 * 3600 - 60 }],
     language,
@@ -59,6 +60,29 @@ globalThis.ArgusDemo = function (name) {
         problem: null,
       },
     },
+    country: {
+      ...base,
+      link: {
+        connected: true,
+        agent: {
+          ...agent(NL),
+          sites: [
+            { ...sites[0], exits: [], countries: ["NL"] },
+            { ...sites[1], countries: ["CH", "FR"] },
+            ...sites.slice(2),
+          ],
+        },
+        problem: null,
+      },
+    },
+    unread: {
+      ...base,
+      link: {
+        connected: true,
+        agent: { ...agent(NL, "failed"), exit: null, sites: [], exits: [], settings_read: false },
+        problem: null,
+      },
+    },
     empty: { enabled: true, link: { connected: true, agent: { ...agent(NL), sites: [] }, problem: null } },
   };
   // The form of a rule, on top of the state with the right exit.
@@ -68,6 +92,7 @@ globalThis.ArgusDemo = function (name) {
     add: states.open,
     edit: states.open,
     edit_typo: states.typo,
+    edit_country: states.country,
     delete: states.open,
     asking: { ...states.open, ...edit("asking", null) },
     failed: {
@@ -81,6 +106,6 @@ globalThis.ArgusDemo = function (name) {
 /** Opens the part of the popup that a state is about. */
 globalThis.ArgusDemo.show = function (name, popup) {
   if (name === "add") popup.openForm(null);
-  if (["edit", "edit_typo", "delete"].includes(name)) popup.openForm(popup.sites()[0]);
+  if (["edit", "edit_typo", "edit_country", "delete"].includes(name)) popup.openForm(popup.sites()[0]);
   if (name === "delete") popup.askToDelete(true);
 };

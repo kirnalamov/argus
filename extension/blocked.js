@@ -37,8 +37,8 @@ function render() {
   $("unprotected").hidden = !unprotected;
   if (unprotected) $("unprotected").textContent = t("blockedUnprotected", [unprotected]);
   const agent = store.link && store.link.connected ? store.link.agent : null;
-  const need = site.exits[0];
-  const needAll = site.exits.map((exit) => exit.ip).join(", ");
+  const need = A.firstNeed(site);
+  const needAll = A.needs(site);
 
   document.title = t("closedTitle", [host]);
   $("site-name").textContent = host;
@@ -47,8 +47,10 @@ function render() {
 
   if (need) {
     setFlag($("need-flag"), need.country);
-    $("need-ip").textContent = needAll;
-    $("need-country").textContent = A.countryName(need.country);
+    // A country is named in the big line, and the small one says that any exit will do.
+    const names = [...site.exits.map((exit) => exit.ip), ...A.countriesOf(site).map(A.countryName)];
+    $("need-ip").textContent = names.join(", ");
+    $("need-country").textContent = need.whole ? t("anyExit") : A.countryName(need.country);
   } else {
     $("need-flag").replaceChildren();
     $("need-ip").textContent = t("noExits");

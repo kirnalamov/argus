@@ -12,7 +12,7 @@ const DEMO = !(api && api.storage) ? new URLSearchParams(location.search).get("d
 let store = {};
 let host = null;
 let translated = false;
-/** The form while it is open: { rule, exits }, where `rule` is the one being edited. */
+/** The form while it is open: { rule, exits, countries }, where `rule` is the one being edited. */
 let form = null;
 /** The person has left the form although Argus still asks. */
 let leftWaiting = false;
@@ -60,8 +60,8 @@ function opener(site, className) {
 
 /** The exits of a rule in one line. */
 function exitsInShort(site) {
-  const more = site.exits.length > 1 ? " +" + (site.exits.length - 1) : "";
-  return site.exits.length ? site.exits[0].ip + more : t("noExits");
+  const need = A.firstNeed(site);
+  return need ? need.text + (need.more ? " +" + need.more : "") : t("noExits");
 }
 
 function switchFor(site, checked, disabled) {
@@ -193,7 +193,8 @@ function renderClosed(sites, problem) {
       row.insertAdjacentHTML("beforeend", ICONS.lock);
       const text = element("div", "row-text");
       const detail = element("span", "row-detail with-flag numbers");
-      if (site.exits[0]) detail.append(A.flag(site.exits[0].country));
+      const need = A.firstNeed(site);
+      if (need) detail.append(A.flag(need.country));
       detail.append(exitsInShort(site));
       text.append(element("span", "row-name", site.domain), detail);
       row.append(text);
@@ -272,10 +273,11 @@ function renderSite(sites, enabled, agent) {
   text.replaceWith(open);
   if (site.domain !== host) open.append(element("span", "muted small-text", t("byRuleFor", [site.domain])));
   const need = element("span", "with-flag soft numbers");
-  const first = site.exits[0];
+  const first = A.firstNeed(site);
   if (first) {
-    need.append(A.flag(first.country), t("needsExit", [first.ip]));
-    if (site.exits.length > 1) need.append(" " + t("andMore", [String(site.exits.length - 1)]));
+    const words = first.whole ? t("inCountry", [first.text]) : first.text;
+    need.append(A.flag(first.country), t("needsExit", [words]));
+    if (first.more) need.append(" " + t("andMore", [String(first.more)]));
   } else {
     need.textContent = t("noExits");
   }
@@ -299,7 +301,7 @@ function renderSite(sites, enabled, agent) {
   line.append(t(words[1]));
   if (verdict === "wrong") {
     card.classList.add("roomy");
-    card.append(line, element("p", "", t("switchExit", [site.exits.map((e) => e.ip).join(", ")])));
+    card.append(line, element("p", "", t(A.countriesOf(site).length ? "switchExitCountry" : "switchExit", [A.needs(site)])));
   } else {
     open.append(line);
   }
@@ -322,7 +324,8 @@ function ruleRow(site, enabled) {
   const waits = askedAbout() === site.domain;
   if (waits || A.isClosed(verdict)) detail.dataset.tone = "amber";
   else if (verdict === "open") detail.dataset.tone = "green";
-  if (site.exits[0]) detail.append(A.flag(site.exits[0].country));
+  const need = A.firstNeed(site);
+  if (need) detail.append(A.flag(need.country));
   const word = { open: "fits", wrong: "closed", checking: "waits", no_argus: "closed", off_here: "offHere" }[verdict];
   detail.append([exitsInShort(site), waits ? t("waitsForArgus") : word && t(word)].filter(Boolean).join(" · "));
   text.append(detail);
@@ -337,13 +340,15 @@ function ruleRow(site, enabled) {
 function openForm(rule, change) {
   const agent = store.link && store.link.agent;
   const start = A.formFor(rule, change ? null : host, agent);
-  form = { rule: rule || null, exits: start.exits };
+  form = { rule: rule || null, exits: start.exits, countries: start.countries };
   let { typed, all } = start;
   const wanted = change && change.new;
   if (wanted) {
     ({ domain: typed, subdomains: all } = wanted);
     for (const exit of form.exits) exit.chosen = false;
     for (const exit of wanted.exits) choose(exit.ip, exit.country);
+    for (const country of form.countries) country.chosen = false;
+    for (const code of A.countriesOf(wanted)) chooseCountry(code);
   }
   $("main-view").hidden = true;
   $("add-view").hidden = false;
@@ -393,7 +398,7 @@ function typedHost() {
 /** What the form says now, as common.js takes it. */
 function filledIn() {
   const all = document.querySelector('input[name="scope"]:checked').value === "all";
-  return { typed: typedHost(), all, exits: form.exits };
+  return { typed: typedHost(), all, exits: form.exits, countries: form.countries };
 }
 
 function renderScope() {
@@ -410,18 +415,27 @@ function renderExits() {
   const box = $("exits");
   for (const old of box.querySelectorAll(".exit-choice")) old.remove();
   const before = $("add-ip");
-  for (const exit of form.exits) {
+  const choice = (item, country, text) => {
     const label = element("label", "choice center exit-choice");
     const box = element("input");
     box.type = "checkbox";
-    box.checked = exit.chosen;
+    box.checked = item.chosen;
     box.addEventListener("change", () => {
-      exit.chosen = box.checked;
+      item.chosen = box.checked;
       renderChange();
     });
-    label.append(box, A.flag(exit.country, 14), element("span", "choice-ip numbers", exit.ip));
+    label.append(box, A.flag(country, 14), element("span", "choice-ip numbers", text));
+    return label;
+  };
+  for (const exit of form.exits) {
+    const label = choice(exit, exit.country, exit.ip);
     if (exit.now) label.append(element("span", "badge", t("now")));
     else if (exit.seen) label.append(element("span", "muted small-text", t("wasSeen", [A.ago(exit.seen)])));
+    before.before(label);
+  }
+  for (const country of form.countries) {
+    const label = choice(country, country.code, A.countryName(country.code));
+    label.append(element("span", "muted small-text", t("anyExit")));
     before.before(label);
   }
   renderChange();
@@ -454,15 +468,25 @@ function choose(ip, country) {
   else form.exits.push({ ip, country: country || null, chosen: true, now: false });
 }
 
-/** Takes the typed address over. Says whether it is one. */
-function addTypedIp() {
-  const ip = $("new-ip").value.trim();
-  if (!ip) return true;
-  if (!A.isAddress(ip)) {
-    showError(t("notAnAddress", [ip]));
+function chooseCountry(code) {
+  const known = form.countries.find((country) => country.code === code);
+  if (known) known.chosen = true;
+  else form.countries.push({ code, chosen: true });
+}
+
+/** Takes the typed address or country over. Says whether it is one. */
+function addTypedExit() {
+  const typed = $("new-ip").value.trim();
+  if (!typed) return true;
+  const country = A.countryNamed(typed);
+  if (country) {
+    chooseCountry(country);
+  } else if (A.isAddress(typed)) {
+    choose(typed);
+  } else {
+    showError(t("notAnAddress", [typed]));
     return false;
   }
-  choose(ip);
   $("new-ip").value = "";
   $("add-ip").hidden = true;
   $("add-error").hidden = true;
@@ -513,14 +537,14 @@ async function change(wanted) {
 
 function submit(event) {
   event.preventDefault();
-  if (!$("add-ip").hidden && !addTypedIp()) return;
+  if (!$("add-ip").hidden && !addTypedExit()) return;
   const filled = filledIn();
   if (!filled.typed) {
     showError(t("needsDomain"));
     return;
   }
   const site = A.siteFrom(filled, form.rule);
-  if (site.exits.length === 0) {
+  if (site.exits.length === 0 && site.countries.length === 0) {
     showError(t("needsExitChoice"));
     return;
   }
@@ -554,6 +578,8 @@ async function load() {
   if ((await A.useLanguage(A.pickLanguage(store))) || !translated) {
     translated = true;
     translateStatic();
+    $("new-ip").placeholder = t("addressOrCountry", ["203.0.113.7", A.countryName("NL")]);
+    $("countries").replaceChildren(...A.countries().map(({ name }) => Object.assign(element("option"), { value: name })));
     if (form) {
       $("form-title").textContent = t(form.rule ? "changeRule" : "newRule");
       $("add-submit").textContent = t(form.rule ? "save" : "add");
@@ -591,13 +617,14 @@ async function start() {
   $("site").addEventListener("input", renderScope);
   $("other-ip").addEventListener("click", () => {
     $("add-ip").hidden = false;
+    $("add-ip").scrollIntoView({ block: "nearest" });
     $("new-ip").focus();
   });
-  $("new-ip-add").addEventListener("click", addTypedIp);
+  $("new-ip-add").addEventListener("click", addTypedExit);
   $("new-ip").addEventListener("keydown", (event) => {
     if (event.key === "Enter") {
       event.preventDefault();
-      addTypedIp();
+      addTypedExit();
     }
   });
   $("add-form").addEventListener("submit", submit);

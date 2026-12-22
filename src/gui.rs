@@ -601,7 +601,12 @@ impl Dashboard {
             return;
         };
         let before = config.sites.clone();
-        let plan = match change.plan(&before, |ip| self.controller.country(ip)) {
+        // What a check has found counts more than the database, which can be old.
+        let country = |ip| {
+            let checked = self.browsers.as_ref().and_then(|b| b.checked_country(ip));
+            checked.or_else(|| self.controller.country(ip))
+        };
+        let plan = match change.plan(&before, country) {
             Ok(plan) => plan,
             Err(error) => return done(Err(error)),
         };
@@ -1159,6 +1164,7 @@ mod tests {
         let new = exits.map(|exits| NewSite {
             domain: "github.com".into(),
             subdomains: true,
+            countries: Vec::new(),
             exits: exits
                 .iter()
                 .map(|ip| Exit {

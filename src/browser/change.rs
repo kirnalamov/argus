@@ -39,7 +39,7 @@ impl Plan {
 
 impl SiteChange {
     /// `country` is what Argus itself knows of an address. It counts more than what the
-    /// request says.
+    /// request says, and only it can show that an address lies in an allowed country.
     pub fn plan(
         &self,
         sites: &[SiteRule],
@@ -78,7 +78,7 @@ impl SiteChange {
             (None, None) => {}
         }
         Ok(Plan {
-            widens: widens(sites, &all),
+            widens: widens(sites, &all, &country),
             before,
             after,
             sites: all,
@@ -89,26 +89,35 @@ impl SiteChange {
 /// Whether any host could open at an exit at which it is closed now. Between the domains
 /// that rules name, all hosts are alike: it is enough to look at each domain and at one
 /// name below it that no rule mentions.
-fn widens(before: &[SiteRule], after: &[SiteRule]) -> bool {
+fn widens(
+    before: &[SiteRule],
+    after: &[SiteRule],
+    country: &impl Fn(IpAddr) -> Option<String>,
+) -> bool {
     before.iter().chain(after).any(|rule| {
         let below = format!("*.{}", rule.domain);
         [rule.domain.as_str(), &below]
             .into_iter()
-            .any(|host| opens_more(rule_for(before, host), rule_for(after, host)))
+            .any(|host| opens_more(rule_for(before, host), rule_for(after, host), country))
     })
 }
 
-fn opens_more(before: Option<&SiteRule>, after: Option<&SiteRule>) -> bool {
+fn opens_more(
+    before: Option<&SiteRule>,
+    after: Option<&SiteRule>,
+    country: &impl Fn(IpAddr) -> Option<String>,
+) -> bool {
     let Some(before) = before else {
         // Open at every exit already.
         return false;
     };
-    after.is_none_or(|after| {
-        after
-            .allowed_ips
-            .iter()
-            .any(|saved| !before.allows(saved.ip))
-    })
+    let Some(after) = after else {
+        return true;
+    };
+    let new_exit = |ip| !before.allows(ip, None) && !before.allows(ip, country(ip).as_deref());
+    let mut countries = after.allowed_countries.iter();
+    after.allowed_ips.iter().any(|saved| new_exit(saved.ip))
+        || countries.any(|country| !before.allows_country(country))
 }
 
 #[cfg(test)]
@@ -147,6 +156,7 @@ mod tests {
             domain: domain.into(),
             subdomains,
             exits: exits.iter().map(exit).collect(),
+            countries: Vec::new(),
         })
     }
 
@@ -206,6 +216,37 @@ mod tests {
         assert!(!delete.plan(&same, |_| None).unwrap().widens);
         let other = [wide, rule("app.slack.com", true, &[THERE])];
         assert!(delete.plan(&other, |_| None).unwrap().widens);
+    }
+
+    #[test]
+    fn a_country_is_wider_than_an_address_in_it() {
+        let site = |exits: &[&str], countries: &[&str]| NewSite {
+            countries: countries.iter().map(|&c| c.into()).collect(),
+            ..new("github.com", true, exits).unwrap()
+        };
+        // Argus knows where HERE is. Nothing is known about THERE.
+        let country = |ip: IpAddr| (ip.to_string() == HERE).then(|| "NL".to_owned());
+        let widens = |before: NewSite, after: NewSite| {
+            let change = SiteChange {
+                old: Some("github.com".into()),
+                new: Some(after),
+            };
+            let sites = [before.to_rule().unwrap()];
+            change.plan(&sites, country).unwrap().widens
+        };
+        assert!(widens(site(&[HERE], &[]), site(&[], &["NL"])));
+        assert!(widens(site(&[HERE], &[]), site(&[HERE], &["NL"])));
+        assert!(widens(site(&[], &["NL"]), site(&[], &["NL", "DE"])));
+        assert!(!widens(site(&[], &["NL", "DE"]), site(&[], &["NL"])));
+        assert!(!widens(site(&[], &["NL"]), site(&[HERE], &[])));
+        assert!(!widens(site(&[HERE], &["NL"]), site(&[HERE], &[])));
+        // In another country than the allowed one, or nobody knows where.
+        assert!(widens(site(&[], &["DE"]), site(&[HERE], &[])));
+        assert!(widens(site(&[], &["NL"]), site(&[THERE], &[])));
+        // Whatever the request says about it.
+        let mut claims = site(&[THERE], &[]);
+        claims.exits[0].country = Some("NL".into());
+        assert!(widens(site(&[], &["NL"]), claims));
     }
 
     #[test]

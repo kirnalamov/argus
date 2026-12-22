@@ -17,9 +17,13 @@ pub struct SiteRule {
     /// Whether the rule also covers every name below `domain`.
     #[serde(default = "yes")]
     pub subdomains: bool,
-    /// The exits at which the site opens. An empty list keeps it closed.
+    /// The exits at which the site opens. Without any, and without a country, it stays
+    /// closed.
     #[serde(default)]
     pub allowed_ips: Vec<SavedIp>,
+    /// Countries at whose exits the site opens too, whatever the address.
+    #[serde(default)]
+    pub allowed_countries: Vec<String>,
 }
 
 fn yes() -> bool {
@@ -32,6 +36,7 @@ impl SiteRule {
             domain,
             subdomains,
             allowed_ips,
+            allowed_countries: Vec::new(),
         }
     }
 
@@ -44,9 +49,16 @@ impl SiteRule {
                     .is_some_and(|rest| rest.ends_with('.')))
     }
 
-    /// Whether the site may open at this exit.
-    pub fn allows(&self, exit: IpAddr) -> bool {
+    /// Whether the site may open at this exit. `country` is where Argus has found the
+    /// exit to be; an unknown country fits none.
+    pub fn allows(&self, exit: IpAddr, country: Option<&str>) -> bool {
         self.allowed_ips.iter().any(|saved| saved.ip == exit)
+            || country.is_some_and(|country| self.allows_country(country))
+    }
+
+    /// Whether the site may open at every exit in a country.
+    pub fn allows_country(&self, country: &str) -> bool {
+        self.allowed_countries.iter().any(|c| c == country)
     }
 
     pub(super) fn validate(&self) -> Result<(), String> {
@@ -55,6 +67,9 @@ impl SiteRule {
             if let Some(country) = &saved.country {
                 validate_country(country)?;
             }
+        }
+        for country in &self.allowed_countries {
+            validate_country(country)?;
         }
         Ok(())
     }
@@ -146,13 +161,28 @@ mod tests {
     fn a_site_opens_only_at_its_exits() {
         let mut site = rule("github.com", true);
         let exit: IpAddr = "203.0.113.7".parse().unwrap();
-        assert!(!site.allows(exit));
+        assert!(!site.allows(exit, None));
         site.allowed_ips.push(SavedIp {
             ip: exit,
             name: String::new(),
             country: Some("NL".into()),
         });
-        assert!(site.allows(exit));
-        assert!(!site.allows("198.51.100.24".parse().unwrap()));
+        assert!(site.allows(exit, None));
+        assert!(!site.allows("198.51.100.24".parse().unwrap(), None));
+        // The country saved with an address is only there to be shown.
+        assert!(!site.allows("198.51.100.24".parse().unwrap(), Some("NL")));
+    }
+
+    #[test]
+    fn a_site_opens_at_any_exit_in_its_countries_once_the_country_is_known() {
+        let mut site = rule("github.com", true);
+        site.allowed_countries.push("NL".into());
+        let exit: IpAddr = "203.0.113.7".parse().unwrap();
+        assert!(site.allows(exit, Some("NL")));
+        assert!(!site.allows(exit, Some("DE")));
+        assert!(!site.allows(exit, None));
+        assert!(site.validate().is_ok());
+        site.allowed_countries.push("Germany".into());
+        assert!(site.validate().is_err());
     }
 }

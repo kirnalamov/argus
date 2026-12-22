@@ -277,6 +277,9 @@ fn write_site(site: &SiteRule, table: &mut Table) {
     set_unless_default(table, "subdomains", site.subdomains.into(), site.subdomains);
     let ips: Array = site.allowed_ips.iter().map(saved_ip).collect();
     set(table, "allowed_ips", Some(ips.into()));
+    let countries: Array = site.allowed_countries.iter().collect();
+    let none = countries.is_empty();
+    set_unless_default(table, "allowed_countries", countries.into(), none);
 }
 
 fn write_app(app: &ProtectedApp, table: &mut Table) {
@@ -551,7 +554,10 @@ mod tests {
                     country: Some("NL".into()),
                 }],
             ),
-            SiteRule::new("app.slack.com".into(), false, Vec::new()),
+            SiteRule {
+                allowed_countries: vec!["DE".into()],
+                ..SiteRule::new("app.slack.com".into(), false, Vec::new())
+            },
         ];
         // `merge_into` itself verifies that the result reads back unchanged.
         let changed = config.merge_into(&example).unwrap();
@@ -565,6 +571,8 @@ mod tests {
             changed.contains("[[site]]\ndomain = \"app.slack.com\"\nsubdomains = false"),
             "{changed}"
         );
+        // Only where there is one, so that older settings stay as they were.
+        assert_eq!(changed.matches("\nallowed_countries").count(), 1);
         let restored = original.merge_into(&changed).unwrap();
         assert_eq!(Config::parse(&restored).unwrap(), original);
         assert!(!restored.lines().any(|line| line.starts_with("package")));

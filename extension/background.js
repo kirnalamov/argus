@@ -94,7 +94,7 @@ async function setLink(link) {
   const change = { link };
   // The language Argus shows, kept so that pages open in it before Argus answers.
   if (link.agent && A.LANGUAGES.includes(link.agent.language)) change.language = link.agent.language;
-  if (link.agent) {
+  if (link.agent && !A.unread(link.agent)) {
     change.known = { sites: link.agent.sites, exits: link.agent.exits, at: Date.now() };
   }
   // First of all the state, so that an older one never lands on a newer one.

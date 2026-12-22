@@ -545,8 +545,9 @@ filters match the path before the app ever runs.
 ## Browser extension
 
 The extension in `extension/` opens a site only at the exits its rule allows. The
-rules are `[[site]]` in `config.toml`: a domain, whether its subdomains count, and
-`allowed_ips`. The exit comes from Argus, so the browser must go through the same
+rules are `[[site]]` in `config.toml`: a domain, whether its subdomains count,
+`allowed_ips` and `allowed_countries`. Either is enough. The country is the one Argus has
+confirmed for the current exit, not the one saved with an address. The exit comes from Argus, so the browser must go through the same
 tunnel or proxy; see "Which browser asks" below.
 
 **The link.** A browser starts Argus.exe as a native messaging host: Chromium passes the
@@ -598,8 +599,10 @@ them, and in previews, there is none.
 of the extension, so by itself a request may only close more. `browser/change.rs`
 compares all rules before and after: for every domain that a rule names, and for the
 names below it, whether the host could open at an exit at which it stays closed now. That
-covers a new exit, subdomains left out, a rule moved to another domain or deleted, and a
-rule below another one. If nothing opens, the change is saved at once. Otherwise the
+covers a new exit or country, subdomains left out, a rule moved to another domain or deleted, and a
+rule below another one. An address in place of a country closes more only if Argus itself
+has found the address to be in that country; what the extension or the settings say about
+it does not count. If nothing opens, the change is saved at once. Otherwise the
 window of Argus comes up and asks: it names the site, the rule now and afterwards, and
 the browser. That window runs with administrator rights, so programs of the user cannot
 click in it. A closed window, no answer in 2 minutes, or rules that changed meanwhile
@@ -621,7 +624,11 @@ through it without being a protected app, and Argus cannot tell that case apart.
 `blocked.html` with the address after `#`, and everything else is blocked. The rules
 are dynamic, so they outlast a restart of the browser; until the host answers again,
 the background counts Argus as unreachable and the sites as closed. A site is closed at
-a wrong exit, while the exit is not known, and while Argus cannot be reached. The most
+a wrong exit, while the exit is not known, and while Argus cannot be reached. If
+Argus cannot read its settings, it says so instead of sending no rules, and the rules
+heard before go on closing. That is also what an older Argus comes to that does not know
+a key such as `allowed_countries`: it refuses the settings as a whole. An older extension
+sees a rule without a fitting address and closes the site. The most
 specific rule decides, so a site that may open gets an `allow` rule of a higher priority
 if a wider rule closes the domain above it. Tabs that
 are already open on it are moved to the same page. Switching a rule off in one browser,

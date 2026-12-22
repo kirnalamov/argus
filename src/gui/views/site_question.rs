@@ -8,6 +8,7 @@ use eframe::egui::{self, Color32, Frame, Id, Margin, Modal, RichText, Stroke, Ui
 use super::super::theme::{self, AMBER, LINE, MUTED, PANEL, Pictures, RED, SELECTED, STRONG_LINE};
 use super::Dashboard;
 use crate::config::{SiteRule, rule_for};
+use crate::geo_sync::country_name;
 
 /// The question may appear under the pointer in the middle of a click.
 const TOO_SOON: Duration = Duration::from_millis(800);
@@ -117,7 +118,7 @@ fn show_rule(ui: &mut Ui, pictures: &mut Pictures, when: &str, rule: Option<&Sit
             } else {
                 tf!("{domain} without its subdomains, only at:", domain)
             }));
-            if rule.allowed_ips.is_empty() {
+            if rule.allowed_ips.is_empty() && rule.allowed_countries.is_empty() {
                 ui.label(t!("no exit at all"));
             }
             ui.horizontal_wrapped(|ui| {
@@ -129,6 +130,12 @@ fn show_rule(ui: &mut Ui, pictures: &mut Pictures, when: &str, rule: Option<&Sit
                     if !saved.name.is_empty() {
                         ui.label(theme::muted(saved.name.as_str()));
                     }
+                    ui.add_space(8.0);
+                }
+                for country in &rule.allowed_countries {
+                    pictures.flag(ui, Some(country), 14.0);
+                    let name = country_name(country);
+                    ui.label(RichText::new(tf!("any exit in: {name}", name)).strong());
                     ui.add_space(8.0);
                 }
             });
