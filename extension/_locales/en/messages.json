@@ -433,5 +433,56 @@
   },
   "locationBlocked": {
     "message": "Location blocked"
+  },
+  "noticeExit": {
+    "message": "The exit has changed, all is well"
+  },
+  "noticeExitOnly": {
+    "message": "The exit has changed"
+  },
+  "noticeAllOpen": {
+    "message": "sites with rules are open"
+  },
+  "noticeStillClosed": {
+    "message": "still closed: $1"
+  },
+  "noticeClosed": {
+    "message": "$1 is closed: wrong exit"
+  },
+  "noticeClosedMany": {
+    "message": "Wrong exit, closed: $1"
+  },
+  "noticeOpened": {
+    "message": "$1 is open again"
+  },
+  "noticeOpenedMany": {
+    "message": "Open again: $1"
+  },
+  "noticeFits": {
+    "message": "the exit fits"
+  },
+  "noticeFitsAlone": {
+    "message": "The exit fits"
+  },
+  "noticeAdded": {
+    "message": "Rule added"
+  },
+  "noticeScope": {
+    "message": "$1 and its subdomains"
+  },
+  "noticeAllClosed": {
+    "message": "Sites with rules are closed"
+  },
+  "noticeClose": {
+    "message": "Close the notice"
+  },
+  "notices": {
+    "message": "Notices"
+  },
+  "noticesOn": {
+    "message": "Notices are on. Click to turn them off."
+  },
+  "noticesOff": {
+    "message": "Notices are off. Click to turn them on."
   }
 }

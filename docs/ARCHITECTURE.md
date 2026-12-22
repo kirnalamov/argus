@@ -643,6 +643,14 @@ overwrites as long as nothing goes, and otherwise clears and sets the rest again
 start of the browser everything is set anew. A setting is dropped together with its rule,
 which the background sees by comparing the last two lists from Argus.
 
+**Notices.** `standing` in `common.js` sums up how the sites with rules stand, and
+`noticeFor` compares that with what the user heard last, which is kept in
+`storage.session`: empty after a start of the browser, so that the first state is only
+noted. Being checked is a passage and never told. The background waits until a state has
+lasted, longer after recent notices. A page can read whatever an extension writes into it,
+so notices that name an exit or another site are those of the browser; `pageNotice`
+decides which may be shown in a page, and leaves the exit out.
+
 ## Console programs
 
 A program of the terminal reaches its executable through wrappers, and often that

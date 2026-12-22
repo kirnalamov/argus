@@ -1,0 +1,65 @@
+<!doctype html>
+<!-- For a look at the notices without the extension: serve the folder of the extension and
+     open test/notices.html, with ?lang=en for English. The left column is what the browser
+     shows itself, in the look of the system. Above on the right is the one in the page. -->
+<html>
+<head>
+<meta charset="utf-8">
+<base href="../">
+<title>Notices</title>
+<style>
+/* A page that would like to have the notice its own way. */
+html > div { background: yellow !important; color: hotpink !important; font-size: 30px !important; opacity: 0.2 !important; transform: rotate(5deg) !important; }
+body { margin: 20px; background: #e9e7e1; font: 14px/20px sans-serif; }
+ul { width: 420px; margin: 0; padding: 0; list-style: none; }
+li { display: flex; gap: 12px; margin-bottom: 12px; padding: 12px; border: 1px solid #ccc; border-radius: 8px; background: #fff; }
+img { width: 48px; height: 48px; }
+b { display: block; }
+</style>
+</head>
+<body>
+<ul id="list"></ul>
+<script src="common.js"></script>
+<script src="notice.js"></script>
+<script>
+"use strict";
+const NL = { ip: "203.0.113.7", country: "NL" };
+const DE = { ip: "198.51.100.24", country: "DE" };
+const sites = [
+  { domain: "github.com", subdomains: true, exits: [NL] },
+  { domain: "figma.com", subdomains: true, exits: [DE] },
+  { domain: "bank.example", subdomains: true, exits: [], countries: ["NL"] },
+];
+const slack = { domain: "slack.com", subdomains: true, exits: [NL] };
+const notices = [
+  { kind: "exit", sites: [], exit: NL },
+  { kind: "exit", sites: ["figma.com"], exit: NL },
+  { kind: "closed", sites: ["figma.com"], exit: NL },
+  { kind: "closed", sites: ["github.com", "bank.example"], exit: DE },
+  { kind: "opened", sites: ["figma.com"], exit: DE },
+  { kind: "opened", sites: ["github.com", "bank.example"], exit: NL },
+  { kind: "added", rule: slack },
+  { kind: "no_argus", sites: [] },
+];
+const A = globalThis.Argus;
+const show = new Function("return " + showArgusNotice.toString())();
+A.useLanguage(new URLSearchParams(location.search).get("lang") || "ru").then(() => {
+  for (const notice of notices) {
+    const { title, line } = A.noticeText(notice, sites);
+    const row = document.createElement("li");
+    const image = document.createElement("img");
+    image.src = notice.kind === "no_argus" ? "images/icon128-grey.png" : "images/icon128.png";
+    const name = document.createElement("b");
+    name.textContent = title;
+    const text = document.createElement("div");
+    text.append(name, line);
+    row.append(image, text);
+    document.getElementById("list").append(row);
+  }
+  const kind = new URLSearchParams(location.search).get("kind");
+  const own = kind === "added" ? A.pageNotice(notices[6], sites, "app.slack.com") : A.pageNotice(notices[4], sites, "figma.com");
+  show({ ...own, close: A.message("noticeClose") });
+});
+</script>
+</body>
+</html>

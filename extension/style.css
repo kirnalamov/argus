@@ -103,6 +103,8 @@ h1, .title { font-family: Geologica, "Segoe UI", sans-serif; }
 }
 .icon-button:hover { color: var(--text); }
 .push { margin-left: auto; }
+#notices { border-color: transparent; background: transparent; }
+#notices[aria-pressed="true"] .slash { display: none; }
 
 /* The power button and what it says. */
 

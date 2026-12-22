@@ -162,7 +162,11 @@
 
   /** Whether the browser lets an extension set this for single sites. Firefox does not. */
   function canSet() {
-    return Boolean(api && api.permissions) && !(root.browser && root.browser.runtime && root.browser.runtime.getBrowserInfo);
+    return Boolean(api && api.permissions) && !isFirefox();
+  }
+
+  function isFirefox() {
+    return Boolean(root.browser && root.browser.runtime && root.browser.runtime.getBrowserInfo);
   }
 
   /** What a rule itself sets, or null for the browser's own setting. */
@@ -428,6 +432,104 @@
     return null;
   }
 
+  // Notices. They compare how things stood when the user last heard of them with how they
+  // stand now, so that a tunnel that comes back to the same exit is not worth a word.
+
+  /**
+   * How the sites with rules stand, or null if the extension closes none: `state` is
+   * "known", "checking" or "no_argus".
+   */
+  function standing(store) {
+    const sites = knownSites(store).filter((site) => inForce(store, site));
+    if (!sites.length) return null;
+    const agent = store.link && store.link.connected && store.link.agent;
+    if (!agent) return { state: "no_argus" };
+    if (unread(agent) || !agent.exit_known || !agent.exit) return { state: "checking" };
+    const { ip, country } = agent.exit;
+    const entries = sites.map((site) => {
+      const rule = JSON.stringify([site.subdomains, site.exits.map((exit) => exit.ip), countriesOf(site)]);
+      return [site.domain, { open: allows(site, agent.exit), rule }];
+    });
+    return { state: "known", exit: { ip, country }, sites: Object.fromEntries(entries) };
+  }
+
+  /** What the user has heard of once `now` has lasted. Being checked is only a passage. */
+  function heardOf(told, now) {
+    if (!now) return null;
+    if (now.state === "checking") return told;
+    if (now.state === "no_argus") return told && { ...told, state: "no_argus" };
+    return now;
+  }
+
+  /**
+   * What is worth a notice: `{ kind, sites, exit, closed }`, or null. Nothing is while
+   * nobody knows how things stood before, as after a start of the browser. A rule that
+   * the user has changed meanwhile says nothing about the exit.
+   */
+  function noticeFor(told, now) {
+    if (!told || !now || now.state === "checking") return null;
+    if (now.state === "no_argus") return told.state === "known" ? { kind: "no_argus", sites: [] } : null;
+    const both = Object.keys(now.sites).filter((domain) => told.sites[domain] && told.sites[domain].rule === now.sites[domain].rule);
+    const was = (domain) => told.state === "known" && told.sites[domain].open;
+    const closed = both.filter((domain) => was(domain) && !now.sites[domain].open);
+    if (closed.length) return { kind: "closed", sites: closed, exit: now.exit };
+    const opened = both.filter((domain) => !was(domain) && now.sites[domain].open);
+    if (opened.length) return { kind: "opened", sites: opened, exit: now.exit };
+    if (told.exit.ip === now.exit.ip) return null;
+    return { kind: "exit", sites: Object.keys(now.sites).filter((domain) => !now.sites[domain].open), exit: now.exit };
+  }
+
+  /**
+   * How long a state has to last before it is told. Losing Argus for a moment is common;
+   * and with every recent notice it takes twice as long, so that a tunnel that flaps
+   * does not fill the screen.
+   */
+  function settleTime(now, recent) {
+    return Math.min((now.state === "no_argus" ? 10000 : 3000) * 2 ** recent, 60000);
+  }
+
+  function scopeText(site) {
+    return site.subdomains ? message("noticeScope", [site.domain]) : site.domain;
+  }
+
+  /** The words of a notice of the browser itself, which no page can read. */
+  function noticeText(notice, sites) {
+    const { kind, sites: domains, exit, rule } = notice;
+    if (kind === "no_argus") return { title: message("noArgus"), line: message("noticeAllClosed") };
+    if (kind === "added") {
+      return { title: message("noticeAdded"), line: [scopeText(rule), needs(rule)].filter(Boolean).join(" · ") };
+    }
+    const one = domains.length === 1 ? domains[0] : null;
+    const list = domains.join(", ");
+    if (kind === "closed") {
+      const site = one && sites.find((site) => site.domain === one);
+      if (site) return { title: message("noticeClosed", [one]), line: message("needsExit", [needs(site)]) };
+      return { title: message("noticeClosedMany", [counted("sites", domains.length)]), line: list };
+    }
+    if (kind === "opened") {
+      if (one) return { title: message("noticeOpened", [one]), line: exit.ip + " · " + message("noticeFits") };
+      return { title: message("noticeOpenedMany", [counted("sites", domains.length)]), line: exit.ip + " · " + list };
+    }
+    if (!domains.length) return { title: message("noticeExit"), line: exit.ip + " · " + message("noticeAllOpen") };
+    return { title: message("noticeExitOnly"), line: exit.ip + " · " + message("noticeStillClosed", [list]) };
+  }
+
+  /**
+   * The words of a notice in the page of `host`, or null if they would tell the page more
+   * than about its own site.
+   */
+  function pageNotice(notice, sites, host) {
+    const { kind, sites: domains, rule } = notice;
+    if (!host) return null;
+    if (kind === "added" && covers(rule, host)) {
+      return { title: message("noticeAdded"), line: scopeText(rule) };
+    }
+    if (kind !== "opened" || domains.length !== 1) return null;
+    const site = ruleFor(sites, host);
+    if (!site || site.domain !== domains[0]) return null;
+    return { title: message("noticeOpened", [site.domain]), line: message("noticeFitsAlone") };
+  }
+
   /** A flag from the sheet, or a globe for an unknown country. */
   function flag(code, height = 12) {
     const element = document.createElement("span");
@@ -478,7 +580,7 @@
 
   /** The browser, for the journal of Argus. */
   async function browserName() {
-    if (root.browser && root.browser.runtime && root.browser.runtime.getBrowserInfo) {
+    if (isFirefox()) {
       const info = await root.browser.runtime.getBrowserInfo();
       return info.name;
     }
@@ -507,11 +609,18 @@
     strangeExit,
     SETTINGS,
     canSet,
+    isFirefox,
     ownSetting,
     settingFor,
     contentRules,
     contentChange,
     withSettings,
+    standing,
+    heardOf,
+    noticeFor,
+    settleTime,
+    noticeText,
+    pageNotice,
     isClosed,
     blockRules,
     baseDomain,

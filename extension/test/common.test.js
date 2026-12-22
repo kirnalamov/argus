@@ -123,6 +123,90 @@ test("only settings other than the browser's own are kept", () => {
   assert.deepStrictEqual(A.withSettings(kept, "a.org", null), {});
 });
 
+/** How things stand with `exit`, as the user may have heard of it. */
+const stands = (exit, extra) => A.standing(store(agent(exit), extra));
+const AWAY = { state: "no_argus" };
+
+test("a notice tells of sites that closed or opened, all in one", () => {
+  assert.deepStrictEqual(A.noticeFor(stands(NL), stands(DE)), { kind: "closed", sites: ["github.com"], exit: DE });
+  const both = agent(NL);
+  both.sites = [github, { ...github, domain: "x.org" }, slack];
+  const now = A.standing(store(both));
+  const elsewhere = A.standing(store({ ...both, exit: { ip: "192.0.2.1", country: "FR" } }));
+  assert.deepStrictEqual(A.noticeFor(elsewhere, now).sites, ["github.com", "x.org"]);
+  assert.strictEqual(A.noticeFor(elsewhere, now).kind, "opened");
+});
+
+test("a change of the exit is told if no site closes or opens", () => {
+  const dutch = agent(NL);
+  dutch.sites = [{ domain: "a.org", subdomains: true, exits: [], countries: ["NL"] }];
+  const other = { ...dutch, exit: { ip: "203.0.113.99", country: "NL" } };
+  const notice = A.noticeFor(A.standing(store(dutch)), A.standing(store(other)));
+  assert.deepStrictEqual(notice, { kind: "exit", sites: [], exit: { ip: "203.0.113.99", country: "NL" } });
+});
+
+test("no notice when nothing has changed or nobody knows what was before", () => {
+  assert.strictEqual(A.noticeFor(stands(NL), stands(NL)), null);
+  assert.strictEqual(A.noticeFor(null, stands(NL)), null);
+  assert.strictEqual(A.noticeFor(null, AWAY), null);
+  // Being checked is only a passage, and does not replace what was heard before.
+  const checking = A.standing(store(agent(NL, false)));
+  assert.deepStrictEqual(checking, { state: "checking" });
+  assert.strictEqual(A.noticeFor(stands(NL), checking), null);
+  assert.deepStrictEqual(A.heardOf(stands(NL), checking), stands(NL));
+  // Nor is it news what the user did: a changed, a new and a switched off rule.
+  const changed = agent(NL);
+  changed.sites = [{ ...github, exits: [DE] }, slack, { ...github, domain: "new.org" }];
+  assert.strictEqual(A.noticeFor(stands(NL), A.standing(store(changed))), null);
+  assert.strictEqual(A.noticeFor(stands(NL), stands(NL, { offHere: { "github.com": true } })), null);
+  assert.strictEqual(stands(NL, { enabled: false }), null);
+});
+
+test("Argus going away and coming back is told once each", () => {
+  const before = stands(NL);
+  assert.deepStrictEqual(A.noticeFor(before, AWAY), { kind: "no_argus", sites: [] });
+  const away = A.heardOf(before, AWAY);
+  assert.strictEqual(A.noticeFor(away, AWAY), null);
+  assert.deepStrictEqual(A.noticeFor(away, stands(NL)), { kind: "opened", sites: ["github.com"], exit: NL });
+});
+
+test("notices come slower the more there were lately", () => {
+  assert.strictEqual(A.settleTime(stands(NL), 0), 3000);
+  assert.strictEqual(A.settleTime(AWAY, 0), 10000);
+  assert.strictEqual(A.settleTime(stands(NL), 2), 12000);
+  assert.strictEqual(A.settleTime(stands(NL), 50), 60000);
+});
+
+test("a page only ever reads about itself", async (t) => {
+  t.mock.method(globalThis, "fetch", async (url) => ({
+    json: async () => JSON.parse(fs.readFileSync(path.join(__dirname, "..", url), "utf8")),
+  }));
+  await A.useLanguage("en");
+  const sites = [github, slack];
+  const opened = { kind: "opened", sites: ["github.com"], exit: NL };
+  const added = { kind: "added", rule: github };
+  for (const notice of [opened, added]) {
+    const words = A.pageNotice(notice, sites, "gist.github.com");
+    assert.ok(words && !JSON.stringify(words).includes(NL.ip), JSON.stringify(words));
+    assert.strictEqual(A.pageNotice(notice, sites, "app.slack.com"), null);
+    assert.strictEqual(A.pageNotice(notice, sites, null), null);
+    assert.ok(A.noticeText(notice, sites).line.includes(NL.ip));
+  }
+  for (const notice of [
+    { kind: "exit", sites: [], exit: NL },
+    { kind: "no_argus", sites: [] },
+    { kind: "closed", sites: ["github.com"], exit: DE },
+    { kind: "opened", sites: ["github.com", "app.slack.com"], exit: NL },
+  ]) {
+    assert.strictEqual(A.pageNotice(notice, sites, "github.com"), null, notice.kind);
+  }
+  assert.deepStrictEqual(A.noticeText({ kind: "closed", sites: ["github.com"], exit: DE }, sites), {
+    title: "github.com is closed: wrong exit",
+    line: "Needs exit 203.0.113.7",
+  });
+  await A.useLanguage(null);
+});
+
 test("rules heard before go on closing while Argus cannot read its settings", () => {
   const known = { sites: [github], exits: [NL], at: 1 };
   const kept = (change) => {

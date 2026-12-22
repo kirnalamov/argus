@@ -88,6 +88,7 @@ globalThis.ArgusDemo = function (name) {
       settings: { "github.com": { cookies: "block", location: "block" } },
       link: { connected: true, agent: agent(NL), problem: null },
     },
+    muted: { ...base, notices: false, link: { connected: true, agent: agent(NL), problem: null } },
     empty: { enabled: true, link: { connected: true, agent: { ...agent(NL), sites: [] }, problem: null } },
   };
   // The form of a rule, on top of the state with the right exit.

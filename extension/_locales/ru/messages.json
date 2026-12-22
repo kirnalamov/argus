@@ -433,5 +433,56 @@
   },
   "locationBlocked": {
     "message": "Геопозиция запрещена"
+  },
+  "noticeExit": {
+    "message": "Выход сменился, всё в порядке"
+  },
+  "noticeExitOnly": {
+    "message": "Выход сменился"
+  },
+  "noticeAllOpen": {
+    "message": "сайты с правилами открыты"
+  },
+  "noticeStillClosed": {
+    "message": "ещё закрыты: $1"
+  },
+  "noticeClosed": {
+    "message": "$1 закрыт: не тот выход"
+  },
+  "noticeClosedMany": {
+    "message": "Не тот выход, закрыто: $1"
+  },
+  "noticeOpened": {
+    "message": "$1 снова открыт"
+  },
+  "noticeOpenedMany": {
+    "message": "Снова открыто: $1"
+  },
+  "noticeFits": {
+    "message": "выход подходит"
+  },
+  "noticeFitsAlone": {
+    "message": "Выход подходит"
+  },
+  "noticeAdded": {
+    "message": "Правило добавлено"
+  },
+  "noticeScope": {
+    "message": "$1 и подсайты"
+  },
+  "noticeAllClosed": {
+    "message": "Сайты с правилами закрыты"
+  },
+  "noticeClose": {
+    "message": "Закрыть уведомление"
+  },
+  "notices": {
+    "message": "Уведомления"
+  },
+  "noticesOn": {
+    "message": "Уведомления включены. Нажмите, чтобы выключить."
+  },
+  "noticesOff": {
+    "message": "Уведомления выключены. Нажмите, чтобы включить."
   }
 }

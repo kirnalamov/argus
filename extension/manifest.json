@@ -29,9 +29,9 @@
   },
   "background": {
     "service_worker": "background.js",
-    "scripts": ["common.js", "background.js"]
+    "scripts": ["common.js", "notice.js", "background.js"]
   },
-  "permissions": ["nativeMessaging", "declarativeNetRequest", "storage", "tabs", "alarms"],
+  "permissions": ["nativeMessaging", "declarativeNetRequest", "storage", "tabs", "alarms", "scripting", "notifications"],
   "optional_permissions": ["contentSettings"],
   "host_permissions": ["<all_urls>"],
   "web_accessible_resources": [

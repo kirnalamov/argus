@@ -29,6 +29,8 @@ newer) and Firefox 128 or newer. It is Manifest V3 and needs no build step.
 - At a wrong exit, while Argus checks a new exit, and while Argus cannot be reached,
   pages of the site are replaced by a page of Argus that says why. Everything else the
   site would load is blocked. The page opens the site by itself once the exit fits.
+- **Notices** say when the exit has changed, a site was closed or is open again, a rule was
+  added, and Argus cannot be reached. The bell in the popup switches them off.
 - The power button switches the checks off in this browser. The protection of Windows
   apps does not change.
 
@@ -79,6 +81,27 @@ or the location of a single site reliably, so the controls are not shown there.
   stay.
 - Blocking cookies does not delete those already stored.
 
+## Notices
+
+Most notices are those of the browser, which Windows shows in its corner. A page would be
+the wrong place for them: it sees every element that an extension adds, and it can search
+the text even in a closed shadow root (`window.find` does), so it would learn the exit or
+which other sites have rules. Only what concerns the open site alone is shown in the corner
+of its own page, without the exit: that it is open again, or that a rule for it was added.
+Such a page can tell that a notice of Argus is there.
+
+- The script runs in a page only at the moment a notice is shown. Where the browser lets no
+  extension run, the browser shows the notice itself. Tabs of private windows count only
+  if the user has allowed the extension there.
+- A change is told once it has lasted 3 seconds, the loss of Argus after 10. With every
+  notice of the last 5 minutes that takes twice as long, up to a minute. A tunnel that
+  comes back to the same exit is not told at all, and neither is anything at the start of
+  the browser. Several sites share one notice, and a new one replaces the last.
+- The tunnel going down is told by Argus itself, not here.
+- The one in the page leaves after 7 seconds, but not under the pointer or with the focus
+  on its button. How long the browser's stay on screen is up to Windows; after 20 seconds
+  the extension takes them out of the list of notifications too.
+
 ## Permissions
 
 | Permission | What for |
@@ -87,6 +110,8 @@ or the location of a single site reliably, so the controls are not shown there.
 | `declarativeNetRequest`, access to all sites | To close any site a rule may name |
 | `tabs` | To know which site is open, and to move open pages of a closed site |
 | `storage`, `alarms` | To remember the state, and to look for Argus again every minute |
+| `scripting` | To show a notice in the page of the site it is about |
+| `notifications` | For all other notices |
 | `contentSettings`, optional | For the settings of the browser above. The browser asks for it when one is used for the first time; Chrome says that the extension can change settings that control websites' access to features such as cookies, JavaScript, geolocation, microphone or camera. The extension uses only those in the table |
 
 ## How it is built
@@ -96,10 +121,11 @@ or the location of a single site reliably, so the controls are not shown there.
 | `manifest.json` | Both browsers: `service_worker` for Chromium, `scripts` for Firefox |
 | `common.js` | Shared by all pages: which rule covers a host, whether a site is closed, the rules of `declarativeNetRequest`, flags and texts |
 | `background.js` | The native port to Argus, the state in `storage.local`, the closing rules, pages already open |
+| `notice.js` | The notice in the corner of a page |
 | `popup.html`, `popup.js` | The popup: state, this site, the rules, the form of a rule |
 | `blocked.html`, `blocked.js` | The page in place of a closed site |
 | `style.css`, `blocked.css` | The look of Argus: colors, Geologica and Golos Text |
-| `demo.js` | States for a look without a browser: serve the folder and open `popup.html?demo=wrong` |
+| `demo.js` | States for a look without a browser: serve the folder and open `popup.html?demo=wrong`; the notices are in `test/notices.html` |
 
 The protocol is in `src/browser.rs`. Tests of the shared logic, and of the background
 script in a make-believe browser:
@@ -127,5 +153,4 @@ always does. A new language needs a folder in `_locales` and its code in `LANGUA
 - The time an exit was last in use is known only since Argus started.
 - Argus registers itself for the user only, which an organization can forbid by a policy
   of the browser.
-- The notices in the corner of the page from the mockup are not there yet.
 - The dashboard of Argus does not list the rules for sites yet, it only asks about them.

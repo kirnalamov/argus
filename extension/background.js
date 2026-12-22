@@ -14,10 +14,14 @@
 //   ("asking"), that did not happen ("failed"), or that waits for a permission of the
 //   browser ("draft"). The popup closes as soon as the user turns to another window, so it
 //   finds here what it was about.
+// - notices: false if the user wants no notices.
+// In storage.session, which a restart of the browser empties:
+// - told: how the sites stood when the user last heard of them (see `standing`);
+// - noticed: when the last notices were shown.
 "use strict";
 
 if (typeof importScripts === "function" && !globalThis.Argus) {
-  importScripts("common.js");
+  importScripts("common.js", "notice.js");
 }
 
 const { api } = globalThis.Argus;
@@ -149,6 +153,7 @@ async function changeSite(change, settings) {
     if (error) await api.storage.local.set({ edit: { change, settings, state: "failed", error } });
     else await api.storage.local.remove("edit");
   }
+  if (!error && !change.old && change.new) announce({ kind: "added", rule: change.new }).catch(() => {});
   if (!error) {
     const store = await api.storage.local.get("settings");
     let all = store.settings;
@@ -223,6 +228,76 @@ async function applySettingsNow(anew) {
   }
 }
 
+const NOTICE = "argus";
+/** Then the browser's notice also leaves the list of the system. */
+const NOTICE_MS = 20000;
+/** Notices of the last minutes slow down the next ones. */
+const RECENT_MS = 5 * 60000;
+let settling = null;
+let settlingFor = null;
+let clearing = null;
+
+/** Tells the user when the sites stand differently, once that has lasted for a while. */
+async function watch() {
+  const now = A.standing(await api.storage.local.get(["enabled", "offHere", "link", "known"]));
+  const text = JSON.stringify(now);
+  if (text === settlingFor) return;
+  settlingFor = text;
+  clearTimeout(settling);
+  const { noticed = [] } = await api.storage.session.get("noticed");
+  if (text !== settlingFor) return;
+  if (!now) {
+    // Switched off by the user, who knows it. After that everything starts anew.
+    await api.storage.session.remove("told");
+  } else if (now.state !== "checking") {
+    const recent = noticed.filter((at) => at > Date.now() - RECENT_MS).length;
+    settling = setTimeout(() => settled(now).catch((error) => console.error("Argus:", error)), A.settleTime(now, recent));
+  }
+}
+
+async function settled(now) {
+  const { told = null, noticed = [] } = await api.storage.session.get(["told", "noticed"]);
+  const notice = A.noticeFor(told, now);
+  await api.storage.session.set({ told: A.heardOf(told, now) });
+  if (!notice || !(await announce(notice))) return;
+  const recent = noticed.filter((at) => at > Date.now() - RECENT_MS);
+  await api.storage.session.set({ noticed: [...recent, Date.now()] });
+}
+
+/** Shows a notice in the open page if it is only about that, else as one of the browser. */
+async function announce(notice) {
+  const store = await api.storage.local.get(["notices", "link", "known"]);
+  if (store.notices === false) return false;
+  const sites = A.knownSites(store);
+  clearTimeout(clearing);
+  api.notifications.clear(NOTICE);
+  const [tab] = await api.tabs.query({ active: true, lastFocusedWindow: true });
+  const page = tab && A.pageNotice(notice, sites, tab.url && A.hostOf(tab.url));
+  if (page && (await showInPage(tab.id, { ...page, close: A.message("noticeClose") }))) return true;
+  const { title, line } = A.noticeText(notice, sites);
+  const options = {
+    type: "basic",
+    iconUrl: api.runtime.getURL(notice.kind === "no_argus" ? "images/icon128-grey.png" : "images/icon128.png"),
+    title,
+    message: line,
+  };
+  // Firefox does not know this one, and its notices make no sound of their own.
+  if (!A.isFirefox()) options.silent = true;
+  await api.notifications.create(NOTICE, options);
+  clearing = setTimeout(() => api.notifications.clear(NOTICE), NOTICE_MS);
+  return true;
+}
+
+/** Says whether the page took it. Extensions may not run on some. */
+async function showInPage(tabId, words) {
+  try {
+    await api.scripting.executeScript({ target: { tabId }, func: globalThis.showArgusNotice, args: [words] });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** Forgets the settings of rules that Argus no longer has. */
 async function forgetSettings(before, now) {
   const gone = before.filter((site) => !now.some((other) => other.domain === site.domain));
@@ -245,7 +320,10 @@ api.storage.onChanged.addListener(async (changes, area) => {
       if (now[domain] && !before[domain]) tell({ type: "off_here", domain, browser });
     }
   }
-  if (changes.enabled || changes.offHere || changes.link || changes.known) apply();
+  if (changes.enabled || changes.offHere || changes.link || changes.known) {
+    apply();
+    watch().catch((error) => console.error("Argus:", error));
+  }
   if (changes.enabled || changes.offHere || changes.link || changes.known || changes.settings) applySettings();
 });
 
@@ -280,6 +358,7 @@ api.runtime.onInstalled.addListener(() => {
   connect();
   applySettings(true);
 });
+api.notifications.onClicked.addListener((id) => api.notifications.clear(id));
 if (api.permissions && api.permissions.onAdded) {
   api.permissions.onAdded.addListener(() => applySettings());
 }
@@ -298,4 +377,5 @@ api.storage.local.get(["language", "edit"]).then(async ({ language, edit }) => {
 setLink({ connected: false, agent: null, problem: null }).then(() => {
   connect();
   apply();
+  watch().catch((error) => console.error("Argus:", error));
 });

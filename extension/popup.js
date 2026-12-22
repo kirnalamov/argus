@@ -10,7 +10,7 @@ const $ = (id) => document.getElementById(id);
 const DEMO = !(api && api.storage) ? new URLSearchParams(location.search).get("demo") || "open" : null;
 
 /** What the popup shows of the extension's storage. */
-const STORED = ["enabled", "offHere", "link", "known", "language", "edit", "settings"];
+const STORED = ["enabled", "offHere", "link", "known", "language", "edit", "settings", "notices"];
 let store = {};
 let host = null;
 let translated = false;
@@ -133,6 +133,11 @@ function render() {
   const warning = $("unprotected");
   warning.hidden = !unprotected;
   if (unprotected) $("unprotected-short").textContent = t("unprotectedShort", [unprotected]);
+
+  const notices = store.notices !== false;
+  $("notices").setAttribute("aria-pressed", String(notices));
+  $("notices").setAttribute("aria-label", t("notices"));
+  $("notices").title = t(notices ? "noticesOn" : "noticesOff");
 
   // Without Argus.
   $("logo").classList.toggle("asleep", enabled && !agent);
@@ -714,6 +719,7 @@ async function start() {
     if (!allowed) await api.storage.local.remove("settings");
   }
   $("power").addEventListener("click", () => save({ enabled: store.enabled === false }));
+  $("notices").addEventListener("click", () => save({ notices: store.notices === false }));
   $("open-argus").addEventListener("click", () => send({ type: "open_argus" }));
   $("add-button").addEventListener("click", () => openForm(null));
   $("back").addEventListener("click", leaveForm);
