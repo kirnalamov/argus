@@ -108,6 +108,8 @@ pub struct FirewallUi {
     here: Option<(PathBuf, String)>,
     /// Removing the rules of programs that are gone waits for a second click.
     confirm_cleanup: bool,
+    /// Going back to the rules from before Argus waits for an answer.
+    confirm_restore: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -126,6 +128,20 @@ impl FirewallUi {
         self.section = Section::Mine;
         self.notice = None;
         self.done = None;
+    }
+
+    /// Opens the page of one program and asks whether to go back to its rules from
+    /// before Argus.
+    pub fn reset_program(&mut self, path: PathBuf, name: String) {
+        self.open_program(path, name);
+        self.notice = None;
+        self.done = None;
+        self.confirm_restore = true;
+    }
+
+    /// Asks whether to go back to the rules from before Argus.
+    pub fn ask_to_restore(&mut self) {
+        self.confirm_restore = true;
     }
 
     /// Opens the page of one rule.
@@ -235,6 +251,7 @@ impl Dashboard {
             Nav::Go(next) => {
                 self.firewall_ui.confirm = None;
                 self.firewall_ui.confirm_cleanup = false;
+                self.firewall_ui.confirm_restore = false;
                 self.firewall_ui.notice = None;
                 self.firewall_ui.done = None;
                 next

@@ -365,6 +365,11 @@ impl Dashboard {
         dashboard.updates.may_check = !mode.preview;
         if mode.preview {
             dashboard.loader.simulate_firewall_writes();
+        } else if dashboard.controller.is_administrator() {
+            match dashboard.controller.file_beside(firewall::ORIGINALS) {
+                Ok(file) => dashboard.loader.remember_originals(file),
+                Err(error) => log::warn!("{error}"),
+            }
         }
         dashboard.follow_firewall();
         let update = dashboard.loader.updater();
@@ -880,7 +885,8 @@ impl Dashboard {
     /// For working on the looks without clicking through: `ARGUS_PREVIEW_TAB` opens a
     /// tab (`apps`, `firewall`, `journal`, `settings`), `ARGUS_PREVIEW_PICK` the app or
     /// the firewall entry of that name, `ARGUS_PREVIEW_DELETE_SITE` asks whether to
-    /// delete the rule for that site, and with `ARGUS_SHOTS` a picture is taken after a
+    /// delete the rule for that site, `ARGUS_PREVIEW_RESTORE` whether to go back to the
+    /// firewall rules from before Argus, and with `ARGUS_SHOTS` a picture is taken after a
     /// few seconds.
     fn preview_from_environment(&mut self) {
         let wanted = std::env::var("ARGUS_PREVIEW_TAB").unwrap_or_default();
@@ -895,6 +901,9 @@ impl Dashboard {
             let path = std::path::PathBuf::from(program);
             let name = firewall::program_name(&path, None);
             self.firewall_ui.open_program(path, name);
+        }
+        if std::env::var_os("ARGUS_PREVIEW_RESTORE").is_some() {
+            self.firewall_ui.ask_to_restore();
         }
         if let Ok(pick) = std::env::var("ARGUS_PREVIEW_PICK") {
             self.selected = Some(pick.clone());

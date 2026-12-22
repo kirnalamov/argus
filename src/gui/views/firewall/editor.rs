@@ -240,6 +240,7 @@ impl Form {
 fn rule_of(op: &Op) -> &Rule {
     match op {
         Op::Create(rule)
+        | Op::Recreate(rule)
         | Op::Update { new: rule, .. }
         | Op::Delete(rule)
         | Op::Enable { rule, .. }
@@ -251,7 +252,7 @@ fn rule_of(op: &Op) -> &Rule {
 /// "4 new rules, 1 rule will change, 2 rules will be deleted".
 fn count_ops(ops: &[Op]) -> String {
     let count = |is: fn(&Op) -> bool| ops.iter().filter(|op| is(op)).count();
-    let new = count(|op| matches!(op, Op::Create(_)));
+    let new = count(|op| matches!(op, Op::Create(_) | Op::Recreate(_)));
     let gone = count(|op| matches!(op, Op::Delete(_)));
     let changed = ops.len() - new - gone;
     let mut parts = Vec::new();
@@ -269,15 +270,17 @@ fn count_ops(ops: &[Op]) -> String {
     tf!("Windows rules: {}", parts.join(", "))
 }
 
-fn list_ops<'a>(ui: &mut Ui, ops: impl IntoIterator<Item = &'a Op>, names: &Names) {
+pub(super) fn list_ops<'a>(ui: &mut Ui, ops: impl IntoIterator<Item = &'a Op>, names: &Names) {
     for op in ops {
         let rule = rule_of(op);
         let (label, gone) = match op {
             Op::Create(_) => (t!("New rule"), false),
+            Op::Recreate(_) => (t!("The deleted rule comes back"), false),
             Op::Update { .. } | Op::Move { .. } | Op::Copy { .. } => {
                 (t!("The rule will change"), false)
             }
-            Op::Enable { .. } => (t!("The rule will be switched on"), false),
+            Op::Enable { on: true, .. } => (t!("The rule will be switched on"), false),
+            Op::Enable { on: false, .. } => (t!("The rule will be switched off"), true),
             Op::Delete(_) => (t!("The rule will be deleted"), true),
         };
         let color = match (gone, rule.allow) {

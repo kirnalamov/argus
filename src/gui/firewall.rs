@@ -9,6 +9,7 @@ mod explain;
 mod follow;
 mod form;
 mod groups;
+mod original;
 mod preset;
 
 pub use access::*;
@@ -17,21 +18,24 @@ pub use explain::*;
 pub use follow::*;
 pub use form::*;
 pub use groups::*;
+pub use original::*;
 pub use preset::*;
 
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 
+use serde::{Deserialize, Serialize};
+
 use crate::config::same_image;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Direction {
     Inbound,
     Outbound,
 }
 
 /// Whom a rule is limited to, besides a program.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Scope {
     Normal,
     /// The short name of a Windows service, or `*` for all of them.
@@ -44,7 +48,8 @@ pub enum Scope {
 
 /// Everything about a rule that Argus reads. Writing compares all of it, so that a
 /// rule that has changed in the meantime is never overwritten by mistake.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Rule {
     /// As shown, with resource names such as `@{...}` looked up.
     pub name: String,

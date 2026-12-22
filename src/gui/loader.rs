@@ -1,6 +1,7 @@
 //! Reads the firewall, the catalog and icons without blocking the window.
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -8,7 +9,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use super::catalog::{self, Icon, Program};
-use super::firewall::{self, Firewall, MemoryStore, Op, Store};
+use super::firewall::{self, Firewall, MemoryStore, Op, Originals, Store};
 use super::related::{self, Related};
 use crate::config::{FirewallApp, Home, may_still_start, newer_version, same_image};
 
@@ -27,6 +28,8 @@ enum Request {
     Write(Vec<Op>),
     /// Keep every later change in memory.
     Simulate,
+    /// Write down in this file what the rules were before Argus changed them.
+    Remember(PathBuf),
     /// Keep rules up to date: these, and every one that Argus has made.
     Follow(Vec<FirewallApp>),
     /// Find the other programs of an app.
@@ -38,8 +41,13 @@ enum Request {
 
 enum Answer {
     Catalog(Result<Vec<Program>, String>),
-    /// The rules, and those among them that name an older version of a program.
-    Firewall(Result<Firewall, String>, Vec<(usize, PathBuf)>),
+    /// The rules, those among them that name an older version of a program, and what
+    /// some of them were before Argus.
+    Firewall(
+        Result<Firewall, String>,
+        Vec<(usize, PathBuf)>,
+        Arc<Originals>,
+    ),
     Written(Result<(), String>),
     Related(PathBuf, Vec<Related>),
     Icon(String, Option<Icon>),
@@ -58,6 +66,8 @@ pub struct Loader {
     pub firewall: Loaded<Arc<Firewall>>,
     /// Rules that name the folder of an older version, by index, with the new path.
     pub outdated: Vec<(usize, PathBuf)>,
+    /// What rules of others were before Argus changed them.
+    pub originals: Arc<Originals>,
     /// The programs of the app that was asked about last.
     related: Option<(PathBuf, Option<Vec<Related>>)>,
     firewall_requested: bool,
@@ -93,6 +103,7 @@ impl Loader {
             catalog: None,
             firewall: None,
             outdated: Vec::new(),
+            originals: Arc::default(),
             related: None,
             firewall_requested: false,
             catalog_read: None,
@@ -137,6 +148,11 @@ impl Loader {
     /// For the preview: nothing reaches the real firewall.
     pub fn simulate_firewall_writes(&self) {
         let _ = self.requests.send(Request::Simulate);
+    }
+
+    /// From now on, what rules were before Argus is kept in this file.
+    pub fn remember_originals(&self, file: PathBuf) {
+        let _ = self.requests.send(Request::Remember(file));
     }
 
     /// All programs of the app that this one belongs to. `None` until they are found.
@@ -211,8 +227,9 @@ impl Loader {
                     self.catalog_read = Some(std::time::Instant::now());
                     self.catalog_asked = false;
                 }
-                Answer::Firewall(result, outdated) => {
+                Answer::Firewall(result, outdated, originals) => {
                     self.outdated = outdated;
+                    self.originals = originals;
                     self.firewall = Some(result.map(Arc::new));
                     self.firewall_requested = false;
                 }
@@ -233,6 +250,85 @@ impl Loader {
             }
         }
         icons
+    }
+}
+
+/// Changes the rules, and keeps what those of others were before.
+struct Keeper {
+    store: Box<dyn Store>,
+    originals: Arc<Originals>,
+    /// `None` while nothing is written to the disk.
+    file: Option<PathBuf>,
+}
+
+impl Keeper {
+    /// Changes that the user asked for.
+    fn write(&mut self, ops: &[Op]) -> Result<(), String> {
+        let next = self.originals.after(ops);
+        self.carry_out(ops, next)
+    }
+
+    /// Changes that follow an update of a program.
+    fn follow(&mut self, ops: &[Op]) -> Result<(), String> {
+        let next = self.originals.after_update(ops);
+        self.carry_out(ops, next)
+    }
+
+    fn carry_out(&mut self, ops: &[Op], next: Originals) -> Result<(), String> {
+        let earlier = self.originals.clone();
+        // First, so that a crash in between forgets nothing.
+        self.note(next.clone());
+        let result = self.store.write(ops);
+        if (!result.is_ok() || next != *earlier)
+            && let Ok(firewall) = self.store.read()
+        {
+            self.note(match result {
+                Ok(()) => next.settled(&firewall.rules),
+                Err(_) => next.after_failure(&earlier, &firewall.rules),
+            });
+        }
+        result
+    }
+
+    fn note(&mut self, originals: Originals) {
+        if originals == *self.originals {
+            return;
+        }
+        self.originals = Arc::new(originals);
+        let Some(file) = &self.file else {
+            return;
+        };
+        let temporary = file.with_extension("tmp");
+        let written = serde_json::to_string_pretty(&*self.originals)
+            .map_err(std::io::Error::other)
+            .and_then(|text| fs::write(&temporary, text))
+            .and_then(|()| fs::rename(&temporary, file));
+        if let Err(error) = written {
+            let name = file.display();
+            log::warn!("{}", tf!("could not write {name}: {error}", name, error));
+        }
+    }
+
+    fn remember(&mut self, file: PathBuf) {
+        match load_originals(&file) {
+            Ok(originals) => {
+                self.originals = Arc::new(originals);
+                self.file = Some(file);
+            }
+            // The file stays as it is, for whoever wants to look into it.
+            Err(error) => {
+                let name = file.display();
+                log::warn!("{}", tf!("could not read {name}: {error}", name, error));
+            }
+        }
+    }
+}
+
+fn load_originals(file: &Path) -> Result<Originals, String> {
+    match fs::read_to_string(file) {
+        Ok(text) => serde_json::from_str(&text).map_err(|error| error.to_string()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Originals::default()),
+        Err(error) => Err(error.to_string()),
     }
 }
 
@@ -266,12 +362,12 @@ impl Follower {
     }
 
     /// Reads the rules, after having brought them up to date.
-    fn read(&mut self, store: &mut dyn Store) -> Answer {
-        let mut read = store.read();
+    fn read(&mut self, keeper: &mut Keeper) -> Answer {
+        let mut read = keeper.store.read();
         if let Ok(firewall) = &read
-            && self.update(firewall, store)
+            && self.update(firewall, keeper)
         {
-            read = store.read();
+            read = keeper.store.read();
         }
         let outdated = read.as_ref().map(|firewall| {
             self.remember(firewall);
@@ -288,7 +384,7 @@ impl Follower {
             outdated
         });
         let outdated = outdated.unwrap_or_default();
-        Answer::Firewall(read, outdated)
+        Answer::Firewall(read, outdated, keeper.originals.clone())
     }
 
     fn remember(&mut self, firewall: &Firewall) {
@@ -305,7 +401,7 @@ impl Follower {
     }
 
     /// Returns whether anything was written.
-    fn update(&mut self, firewall: &Firewall, store: &mut dyn Store) -> bool {
+    fn update(&mut self, firewall: &Firewall, keeper: &mut Keeper) -> bool {
         let Some(apps) = &self.apps else {
             return false;
         };
@@ -320,7 +416,7 @@ impl Follower {
                 continue;
             }
             let name = &update.name;
-            match store.write(&update.ops) {
+            match keeper.follow(&update.ops) {
                 Ok(()) => {
                     wrote = true;
                     // Clearing up after the old version is no news.
@@ -364,7 +460,11 @@ fn work(
         failed: HashSet::new(),
     };
     let mut icons: VecDeque<String> = VecDeque::new();
-    let mut store = firewall::real_store();
+    let mut keeper = Keeper {
+        store: firewall::real_store(),
+        originals: Arc::default(),
+        file: None,
+    };
     loop {
         // The slow icons wait until nothing else is wanted.
         let request = match inbox.try_recv() {
@@ -396,14 +496,14 @@ fn work(
                 let list = related::find(&program);
                 Answer::Related(program, list)
             }
-            Request::Firewall => follower.read(&mut *store),
+            Request::Firewall => follower.read(&mut keeper),
             Request::Follow(apps) => {
                 follower.apps = Some(apps);
                 follower.failed.clear();
-                follower.read(&mut *store)
+                follower.read(&mut keeper)
             }
             Request::Look(done) => {
-                let answer = follower.must_look().then(|| follower.read(&mut *store));
+                let answer = follower.must_look().then(|| follower.read(&mut keeper));
                 let _ = done.send(());
                 let Some(answer) = answer else {
                     continue;
@@ -411,14 +511,18 @@ fn work(
                 answer
             }
             Request::Simulate => {
-                store = Box::new(MemoryStore::default());
+                keeper.store = Box::new(MemoryStore::default());
+                continue;
+            }
+            Request::Remember(file) => {
+                keeper.remember(file);
                 continue;
             }
             Request::Write(ops) => {
-                if outbox.send(Answer::Written(store.write(&ops))).is_err() {
+                if outbox.send(Answer::Written(keeper.write(&ops))).is_err() {
                     return;
                 }
-                follower.read(&mut *store)
+                follower.read(&mut keeper)
             }
         };
         if outbox.send(answer).is_err() {
@@ -453,4 +557,75 @@ fn with_com<T>(work: impl FnOnce() -> T) -> T {
 #[cfg(test)]
 pub fn on_com_thread<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
     thread::spawn(|| with_com(work)).join().unwrap()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gui::firewall::{Memory, Rule, perform};
+
+    struct Rules(Memory);
+
+    impl Store for Rules {
+        fn read(&mut self) -> Result<Firewall, String> {
+            Ok(Firewall {
+                profiles: Vec::new(),
+                rules: self.0.snapshot(),
+            })
+        }
+
+        fn write(&mut self, ops: &[Op]) -> Result<(), String> {
+            perform(&mut self.0, ops).map_err(|error| error.to_string())
+        }
+    }
+
+    fn keeper(memory: &Memory, file: &Path) -> Keeper {
+        let mut keeper = Keeper {
+            store: Box::new(Rules(memory.clone())),
+            originals: Arc::default(),
+            file: None,
+        };
+        keeper.remember(file.to_owned());
+        keeper
+    }
+
+    #[test]
+    fn what_rules_were_before_argus_is_known_after_a_restart() {
+        let folder = std::env::temp_dir().join(format!("argus-originals-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let file = folder.join(firewall::ORIGINALS);
+        let block = Rule {
+            raw_name: "installer".into(),
+            name: "installer".into(),
+            program: Some(r"C:\app\a.exe".into()),
+            allow: false,
+            ..Rule::default()
+        };
+        let memory = Memory::new(vec![block.clone()]);
+        let off = Op::Enable {
+            rule: block.clone(),
+            on: false,
+        };
+        keeper(&memory, &file)
+            .write(std::slice::from_ref(&off))
+            .unwrap();
+        // The rule is no longer like that, so this fails and changes nothing.
+        let noted = fs::read_to_string(&file).unwrap();
+        keeper(&memory, &file).write(&[off]).unwrap_err();
+        assert_eq!(fs::read_to_string(&file).unwrap(), noted);
+
+        let mut again = keeper(&memory, &file);
+        let plan = again.originals.restore(&memory.snapshot(), None);
+        again.write(&plan.ops).unwrap();
+        assert_eq!(memory.snapshot(), [block]);
+        assert_eq!(*keeper(&memory, &file).originals, Originals::default());
+
+        // Notes that cannot be read are not overwritten.
+        fs::write(&file, "broken").unwrap();
+        let mut unsure = keeper(&memory, &file);
+        let rule = memory.snapshot().remove(0);
+        unsure.write(&[Op::Delete(rule)]).unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), "broken");
+        fs::remove_dir_all(&folder).unwrap();
+    }
 }

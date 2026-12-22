@@ -39,9 +39,18 @@ enum SecondLock {
     FirewallOff,
     Set,
     /// The rules of the tunnel client let it out only through the tunnel already.
-    ByTunnelClient,
+    /// A rule of the app itself would stay when the client removes its own.
+    ByTunnelClient {
+        can_add: bool,
+    },
     /// Worth adding.
     Advised,
+}
+
+impl SecondLock {
+    fn is_advised(self) -> bool {
+        matches!(self, Self::Advised | Self::ByTunnelClient { can_add: true })
+    }
 }
 
 /// The settings of one app while they are shown.
@@ -551,7 +560,19 @@ impl Dashboard {
         if self.loader.firewall.is_none() {
             self.loader.load_firewall();
         }
+        let lock = self.second_lock(state, app);
+        let can_reset = self.controller.is_administrator()
+            && matches!(&self.loader.firewall, Some(Ok(firewall)) if {
+                let helpers = app.helpers.iter().map(PathBuf::as_path);
+                let programs: Vec<&Path> = helpers.chain([&*app.path]).collect();
+                let originals = &self.loader.originals;
+                !originals.restore(&firewall.rules, Some(&programs)).ops.is_empty()
+            });
         let (text, color) = match &self.loader.firewall {
+            // Not "allowed": the rules of the client allow the tunnel and nothing else.
+            _ if matches!(lock, SecondLock::ByTunnelClient { .. }) => {
+                (t!("Goes online only through the tunnel").into(), GREEN)
+            }
             None => (t!("Reading the rules…").to_owned(), MUTED),
             Some(Err(error)) => (tf!("The rules could not be read: {error}", error), AMBER),
             Some(Ok(firewall)) if firewall.preset_of(&app.path) == Some(Preset::TunnelOnly) => (
@@ -568,7 +589,6 @@ impl Dashboard {
                 Outbound::Blocked => (t!("There is a blocking rule").into(), RED),
             },
         };
-        let lock = self.second_lock(state, app);
         theme::row(
             ui,
             |ui| {
@@ -576,8 +596,13 @@ impl Dashboard {
                 ui.label(RichText::new(text).color(color));
             },
             |ui| {
-                if lock != SecondLock::Advised && ui.add(theme::quiet(t!("Change"))).clicked() {
+                if !lock.is_advised() && ui.add(theme::quiet(t!("Change"))).clicked() {
                     self.add_second_lock(app);
+                }
+                if can_reset && ui.add(theme::quiet(t!("Reset the rules"))).clicked() {
+                    self.firewall_ui
+                        .reset_program(app.path.clone(), app.name.clone());
+                    self.tab = Tab::Firewall;
                 }
                 if ui.add(theme::quiet(t!("Show the rules"))).clicked() {
                     self.firewall_search = file_name(&app.path);
@@ -594,9 +619,9 @@ impl Dashboard {
                     "This is the second lock: Windows keeps it by itself, even while Argus is closed."
                 )));
             }
-            SecondLock::ByTunnelClient => {
+            SecondLock::ByTunnelClient { can_add: false } => {
                 ui.label(theme::muted(t!(
-                    "Your tunnel client lets programs out only through the tunnel, so Windows keeps the app in it even while Argus is closed."
+                    "This is done by the rules of your tunnel client, not by a rule of the app. They hold it without Argus too, but only as long as the client keeps them."
                 )));
             }
             SecondLock::NotNeeded => {
@@ -618,11 +643,11 @@ impl Dashboard {
                 );
             }
             // Just after the app was added, the notice above says it already.
-            SecondLock::Advised if self.app_added.as_deref() == Some(app.name.as_str()) => {
+            _ if self.app_added.as_deref() == Some(app.name.as_str()) => {
                 ui.label(RichText::new(t!("No second lock yet: see above.")).color(AMBER));
             }
-            SecondLock::Advised => {
-                if second_lock_advice(ui) {
+            SecondLock::Advised | SecondLock::ByTunnelClient { can_add: true } => {
+                if second_lock_advice(ui, lock) {
                     self.add_second_lock(app);
                 }
             }
@@ -641,7 +666,9 @@ impl Dashboard {
         } else if firewall.preset_of(&app.path) == Some(Preset::TunnelOnly) {
             SecondLock::Set
         } else if verdict(firewall, &app.path, super::tunnel_address(state)).is_locked() {
-            SecondLock::ByTunnelClient
+            SecondLock::ByTunnelClient {
+                can_add: !super::tunnel_looks_physical(state),
+            }
         } else if super::tunnel_looks_physical(state) {
             SecondLock::Impossible
         } else {
@@ -669,8 +696,8 @@ impl Dashboard {
             ));
             understood = ui.add(theme::quiet(t!("Understood"))).clicked();
         });
-        if lock == SecondLock::Advised {
-            add_lock = second_lock_advice(ui);
+        if lock.is_advised() {
+            add_lock = second_lock_advice(ui, lock);
         }
         if add_lock {
             self.add_second_lock(app);
@@ -911,17 +938,26 @@ fn saved(exit: &ExitLocation) -> SavedIp {
 /// An orange notice that the app is protected only while Argus runs, with the way
 /// to the second lock. The reason is in the hint, so that the notice stays short.
 /// Returns whether the button was clicked.
-fn second_lock_advice(ui: &mut Ui) -> bool {
+fn second_lock_advice(ui: &mut Ui, lock: SecondLock) -> bool {
     let mut clicked = false;
+    let (title, text) = if lock == SecondLock::Advised {
+        (
+            t!("Protected only while Argus runs"),
+            t!(
+                "Without Argus, for example before it starts or while it updates, the app would go online directly."
+            ),
+        )
+    } else {
+        (
+            t!("Add a firewall rule for this app"),
+            t!(
+                "It has no rule of its own yet. Without Argus, only the rules of the tunnel client hold it: if the client removes them, the app goes online directly."
+            ),
+        )
+    };
     theme::notice(ui, AMBER, |ui| {
-        ui.label(
-            RichText::new(t!("Protected only while Argus runs"))
-                .strong()
-                .color(AMBER),
-        );
-        ui.label(t!(
-            "Without Argus, for example before it starts or while it updates, the app would go online directly."
-        ));
+        ui.label(RichText::new(title).strong().color(AMBER));
+        ui.label(text);
         ui.add_space(2.0);
         ui.horizontal(|ui| {
             clicked = ui.add(theme::primary(t!("Add the second lock"))).clicked();

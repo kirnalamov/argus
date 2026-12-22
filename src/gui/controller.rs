@@ -220,6 +220,18 @@ impl Controller {
         }
     }
 
+    /// A file next to the settings, which only administrators can change either.
+    pub fn file_beside(&self, name: &str) -> Result<PathBuf, String> {
+        let file = self.file.with_file_name(name);
+        #[cfg(windows)]
+        if Some(&self.file) == default_file().as_ref() {
+            for path in self.file.parent().into_iter().chain([file.as_path()]) {
+                crate::windows_backend::check_protected(path).map_err(|e| e.to_string())?;
+            }
+        }
+        Ok(file)
+    }
+
     /// Keeps the displayed paths up to date. The supervisor does the same on its own.
     pub fn follow_updates(&mut self) {
         if let Some(config) = &mut self.config {

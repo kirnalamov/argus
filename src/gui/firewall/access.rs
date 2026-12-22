@@ -7,7 +7,7 @@ use std::path::Path;
 
 use super::{
     ARGUS_GROUP, Access, Defaults, Direction, Firewall, Op, Outbound, Preset, Rule, Settings,
-    access, argus_rules, is_vpn_rule, new_rule, plan_preset, rules_of,
+    access, argus_rules, is_tunnel_guard, is_vpn_rule, new_rule, plan_preset, rules_of,
 };
 
 /// What a person can choose for a program.
@@ -81,7 +81,9 @@ impl Verdict {
     /// The choice that it is, if it is one of them.
     pub fn allowance(self) -> Option<Allowance> {
         match self {
-            Self::Online | Self::ByTunnelClient => Some(Allowance::Free),
+            Self::Online => Some(Allowance::Free),
+            // None of the four: the rules are the tunnel client's, not the program's.
+            Self::ByTunnelClient => None,
             Self::TunnelLock => Some(Allowance::Tunnel),
             Self::Local => Some(Allowance::Local),
             Self::Blocked => Some(Allowance::Blocked),
@@ -146,6 +148,20 @@ pub fn foreign_blocks<'a>(
     })
 }
 
+/// The rules of others that a choice switches off, because they stand in its way. One
+/// that keeps the program in the tunnel does not stand in the way of doing just that.
+pub fn lifted<'a>(
+    rules: &'a [Rule],
+    program: &'a Path,
+    allowance: Allowance,
+) -> impl Iterator<Item = &'a Rule> {
+    foreign_blocks(rules, program, Direction::Outbound).filter(move |rule| match allowance {
+        Allowance::Blocked => false,
+        Allowance::Tunnel => !is_tunnel_guard(rule),
+        Allowance::Free | Allowance::Local => true,
+    })
+}
+
 /// Blocks that cannot be switched off from here, as those of a group policy.
 pub fn fixed_blocks<'a>(rules: &'a [Rule], program: &'a Path) -> impl Iterator<Item = &'a Rule> {
     rules_of(rules, program).filter(|rule| {
@@ -166,12 +182,6 @@ pub fn plan_allowance(
     inbound: bool,
     defaults: Defaults,
 ) -> Result<Vec<Op>, String> {
-    let lift = |direction| {
-        foreign_blocks(rules, program, direction).map(|rule| Op::Enable {
-            rule: rule.clone(),
-            on: false,
-        })
-    };
     let preset = match allowance {
         Allowance::Free => return plan_free(rules, program, name, inbound, defaults),
         Allowance::Tunnel => Preset::TunnelOnly,
@@ -179,9 +189,10 @@ pub fn plan_allowance(
         Allowance::Blocked => Preset::FullBlock,
     };
     let mut ops = plan_preset(rules, program, name, preset, false, defaults);
-    if allowance != Allowance::Blocked {
-        ops.extend(lift(Direction::Outbound));
-    }
+    ops.extend(lifted(rules, program, allowance).map(|rule| Op::Enable {
+        rule: rule.clone(),
+        on: false,
+    }));
     Ok(ops)
 }
 
@@ -270,8 +281,9 @@ pub fn undo(done: &[Op], now: &[Rule]) -> Option<Vec<Op>> {
     let mut back = Vec::new();
     for op in done.iter().rev() {
         back.push(match op {
-            Op::Create(rule) => Op::Delete(current(now, rule)?.clone()),
-            Op::Delete(rule) => Op::Create(rule.clone()),
+            Op::Create(rule) | Op::Recreate(rule) => Op::Delete(current(now, rule)?.clone()),
+            Op::Delete(rule) if rule.grouping == ARGUS_GROUP => Op::Create(rule.clone()),
+            Op::Delete(rule) => Op::Recreate(rule.clone()),
             Op::Enable { rule, on } => {
                 let changed = Rule {
                     enabled: *on,
@@ -294,7 +306,7 @@ pub fn undo(done: &[Op], now: &[Rule]) -> Option<Vec<Op>> {
 
 /// The rule as Windows keeps it now. Windows may fill in what was left out, so a rule
 /// that is not found as it was written is found by its name, program and direction.
-fn current<'a>(now: &'a [Rule], wanted: &Rule) -> Option<&'a Rule> {
+pub(super) fn current<'a>(now: &'a [Rule], wanted: &Rule) -> Option<&'a Rule> {
     now.iter().find(|rule| rule.is_same(wanted)).or_else(|| {
         let mut alike = now.iter().filter(|rule| {
             rule.raw_name == wanted.raw_name
@@ -311,7 +323,7 @@ fn current<'a>(now: &'a [Rule], wanted: &Rule) -> Option<&'a Rule> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gui::firewall::{Memory, Profile, perform};
+    use crate::gui::firewall::{Memory, PHYSICAL, Profile, perform};
 
     const APP: &str = r"C:\app\a.exe";
 
@@ -397,6 +409,19 @@ mod tests {
                 .iter()
                 .any(|r| r.raw_name == block.raw_name && !r.enabled)
         );
+    }
+
+    #[test]
+    fn a_rule_of_others_that_keeps_the_program_in_the_tunnel_stays() {
+        let guard = Rule {
+            interface_types: PHYSICAL.into(),
+            ..foreign(Direction::Outbound, false)
+        };
+        let is_on = |rules: &[Rule]| rules.iter().any(|rule| rule.is_same(&guard));
+        let (rules, _) = apply(vec![guard.clone()], Allowance::Tunnel, false);
+        assert!(is_on(&rules));
+        let (rules, _) = apply(vec![guard.clone()], Allowance::Free, false);
+        assert!(!is_on(&rules));
     }
 
     #[test]

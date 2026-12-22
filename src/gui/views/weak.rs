@@ -13,7 +13,7 @@ use eframe::egui::{
 use super::{Dashboard, Tab, tunnel_address, tunnel_looks_physical};
 use crate::config::SecureRoute;
 use crate::gui::autostart::Autostart;
-use crate::gui::firewall::{Risk, Rule, program_name, risks, verdict};
+use crate::gui::firewall::{Risk, Rule, Verdict, program_name, risks, verdict};
 use crate::gui::theme::{self, AMBER, MUTED, RED, TEXT};
 use crate::supervisor::{AgentState, Status};
 
@@ -197,6 +197,7 @@ impl Dashboard {
                 .iter()
                 .filter(|app| !app.console.as_ref().is_some_and(|c| c.runtime.is_some()));
             let mut open = Vec::new();
+            let mut by_client = Vec::new();
             for app in apps {
                 let now = verdict(&firewall, &app.path, address);
                 if now.is_offline() {
@@ -211,7 +212,24 @@ impl Dashboard {
                     );
                 } else if tunnel && firewall_on && !physical && !now.is_locked() {
                     open.push(app.name.as_str());
+                } else if tunnel && firewall_on && !physical && now == Verdict::ByTunnelClient {
+                    by_client.push(app);
                 }
+            }
+            if !by_client.is_empty() {
+                let names: Vec<&str> = by_client.iter().map(|app| app.name.as_str()).collect();
+                add(
+                    Source::Firewall,
+                    false,
+                    tf!("No rule of their own: {}", names.join(", ")),
+                    t!(
+                        "Without Argus, only the rules of the tunnel client hold them. If the client removes those, nothing does."
+                    ),
+                    match by_client[..] {
+                        [app] => Place::Program(app.path.clone(), app.name.clone()),
+                        _ => Place::MyApps,
+                    },
+                );
             }
             if !open.is_empty() {
                 add(

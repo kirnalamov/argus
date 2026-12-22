@@ -178,6 +178,8 @@ pub enum Op {
         new: Rule,
     },
     Delete(Rule),
+    /// Puts back a rule that Argus did not make, but deleted.
+    Recreate(Rule),
     /// The same program is in another folder since its last update.
     Move {
         rule: Rule,
@@ -269,6 +271,17 @@ impl Op {
                     return forbid(reason);
                 }
             }
+            Self::Recreate(rule) => {
+                if let Access::Locked(reason) | Access::SwitchOnly(reason) = access(rule) {
+                    return forbid(reason);
+                }
+                if rule.raw_name.is_empty() {
+                    return forbid(t!("The rule has no name, or is of a special kind."));
+                }
+                if !ports_fit(rule) {
+                    return forbid(t!("Ports are only possible for TCP and UDP."));
+                }
+            }
             Self::Move { rule, program } | Self::Copy { rule, program } => {
                 if let Access::Locked(reason) | Access::SwitchOnly(reason) = access(rule) {
                     return forbid(reason);
@@ -284,7 +297,7 @@ impl Op {
 
     fn target(&self) -> Option<&Rule> {
         match self {
-            Self::Create(_) => None,
+            Self::Create(_) | Self::Recreate(_) => None,
             Self::Enable { rule, .. }
             | Self::Delete(rule)
             | Self::Move { rule, .. }
@@ -414,7 +427,7 @@ fn find<R: Rules>(rules: &mut R, target: &Rule) -> Result<R::Item, WriteError> {
 
 fn run<R: Rules>(rules: &mut R, op: &Op) -> Result<(), WriteError> {
     match op {
-        Op::Create(rule) => rules.add(rule).map_err(WriteError::from_text),
+        Op::Create(rule) | Op::Recreate(rule) => rules.add(rule).map_err(WriteError::from_text),
         Op::Enable { rule, on } => {
             let mut item = find(rules, rule)?;
             item.set(&Prop::Enabled(*on)).map_err(WriteError::from_text)

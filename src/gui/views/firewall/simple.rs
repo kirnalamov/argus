@@ -11,11 +11,12 @@ use eframe::egui::{
     vec2,
 };
 
+use super::editor::list_ops;
 use super::{Form, Names, Nav, Page, Pending, paint_row_background, status_line};
 use crate::config::same_image;
 use crate::gui::firewall::{
-    Access, Allowance, Defaults, Direction, Firewall, Kind, Op, Rule, Verdict, access, argus_rules,
-    fixed_blocks, foreign_blocks, group_rules, is_windows_own, origin, plan_allowance,
+    Access, Allowance, Defaults, Direction, Firewall, Kind, Op, Restoring, Rule, Verdict, access,
+    argus_rules, fixed_blocks, group_rules, is_windows_own, lifted, origin, plan_allowance,
     program_name, rules_of, takes_connections, undo, verdict,
 };
 use crate::gui::related::{Part, Related};
@@ -94,9 +95,65 @@ enum Picked {
 struct Problem {
     path: PathBuf,
     name: String,
-    text: String,
-    button: &'static str,
+    kind: Lack,
     choice: Allowance,
+}
+
+/// What a protected app lacks in Windows Firewall.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Lack {
+    /// It cannot go online at all.
+    Network,
+    /// Only Argus holds it.
+    Lock,
+    /// Without Argus, only the rules of the tunnel client hold it.
+    OwnRule,
+}
+
+impl Lack {
+    const ALL: [Self; 3] = [Self::Network, Self::Lock, Self::OwnRule];
+
+    fn of(verdict: Verdict) -> Option<Self> {
+        if verdict.is_offline() {
+            Some(Self::Network)
+        } else if verdict == Verdict::ByTunnelClient {
+            Some(Self::OwnRule)
+        } else {
+            (!verdict.is_locked()).then_some(Self::Lock)
+        }
+    }
+
+    /// What comes before the names of the apps.
+    fn title(self) -> &'static str {
+        match self {
+            Self::Network => t!("Windows does not let them online:"),
+            Self::Lock => t!("Protected only while Argus runs:"),
+            Self::OwnRule => t!("No firewall rule of their own:"),
+        }
+    }
+
+    fn explanation(self) -> &'static str {
+        match self {
+            Self::Network => t!(
+                "A rule of Windows Firewall blocks it, so it cannot work even through the tunnel."
+            ),
+            Self::Lock => t!(
+                "Protected only while Argus runs. Without it, for example while it updates, the app would go online directly."
+            ),
+            Self::OwnRule => t!(
+                "It has no rule of its own yet. Without Argus, only the rules of the tunnel client hold it: if the client removes them, the app goes online directly."
+            ),
+        }
+    }
+
+    /// The second dot in the list, next to what is fine at the moment.
+    fn note(self) -> Option<&'static str> {
+        match self {
+            Self::Network => None,
+            Self::Lock => Some(t!("Not fully protected: only while Argus runs")),
+            Self::OwnRule => Some(t!("Not fully protected: no rule of its own")),
+        }
+    }
 }
 
 const ROW: f32 = 60.0;
@@ -181,6 +238,7 @@ impl Dashboard {
         let admin = self.controller.is_administrator();
         let mut navigation = Nav::Stay;
         self.firewall_ui.here = None;
+        let restoring = self.loader.originals.restore(&firewall.rules, None);
         theme::row(
             ui,
             |ui| {
@@ -196,11 +254,16 @@ impl Dashboard {
                 if block.clicked() {
                     navigation = Nav::Go(Page::Pick(String::new()));
                 }
+                self.restore_button(ui, &restoring, admin, t!("Restore as before Argus"));
             },
         );
         ui.add_space(4.0);
         self.read_only_banner(ui, admin, actions);
         self.notice_banner(ui);
+        if self.restore_question(ui, &restoring, None, true) {
+            let message = t!("The rules are as they were before Argus.").to_owned();
+            self.write_with_undo(restoring.ops, message, Page::List);
+        }
         self.outdated_banner(ui, firewall, admin);
 
         let names = Names::new(self);
@@ -291,27 +354,17 @@ impl Dashboard {
         let physical = self.firewall_ui.tunnel_looks_physical;
         let mut problems = Vec::new();
         for entry in entries.iter().filter(|entry| entry.protected) {
-            let (text, button) = if entry.verdict.is_offline() {
-                (
-                    tf!(
-                        "Windows does not let {} online: protected by Argus, it will not work.",
-                        entry.name
-                    ),
-                    t!("Allow"),
-                )
-            } else if firewall_on && !physical && !entry.verdict.is_locked() {
-                (
-                    t!("Protected only while Argus runs. Without it, for example while it updates, the app would go online directly.").to_owned(),
-                    t!("Add the second lock"),
-                )
-            } else {
+            let Some(kind) = Lack::of(entry.verdict) else {
                 continue;
             };
+            // Another rule would not help then.
+            if kind != Lack::Network && (!firewall_on || physical) {
+                continue;
+            }
             problems.push(Problem {
                 path: entry.path.clone(),
                 name: entry.name.clone(),
-                text,
-                button,
+                kind,
                 choice: if physical {
                     Allowance::Free
                 } else {
@@ -371,15 +424,18 @@ impl Dashboard {
         let mut text = Rect::from_min_max(pos2(place.left() + 14.0, place.top()), place.max);
         let font = FontId::proportional(12.5);
         theme::cell(ui, text, entry.verdict.text(), font.clone(), color);
-        if entry.protected && !entry.verdict.is_locked() && !entry.verdict.is_offline() {
+        let lack = Lack::of(entry.verdict).filter(|_| entry.protected);
+        if let Some(note) = lack.and_then(Lack::note) {
             let width = ui
                 .painter()
                 .layout_no_wrap(entry.verdict.text().to_owned(), font.clone(), color)
                 .size()
                 .x;
-            text.min.x += width + 6.0;
-            let note = format!("· {}", t!("only while Argus runs"));
-            theme::cell(ui, text, &note, font, MUTED);
+            text.min.x += width + 18.0;
+            let dot = pos2(text.left() + 4.0, text.center().y);
+            ui.painter().circle_filled(dot, 3.5, AMBER);
+            text.min.x += 14.0;
+            theme::cell(ui, text, note, font, AMBER);
         }
         response
             .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -431,6 +487,102 @@ impl Dashboard {
             expert = theme::link(ui, t!("All rules, for experts")).clicked();
         });
         expert
+    }
+
+    /// Offers to go back to the rules from before Argus, if there is a way back.
+    fn restore_button(&mut self, ui: &mut Ui, restoring: &Restoring, admin: bool, text: &str) {
+        if restoring.ops.is_empty() || self.firewall_ui.confirm_restore {
+            return;
+        }
+        let can = admin && !self.loader.is_busy();
+        let button = ui.add_enabled(can, theme::quiet(text)).on_hover_text(t!(
+            "Removes the rules that Argus made and puts back those it changed."
+        ));
+        if button.clicked() {
+            self.firewall_ui.confirm_restore = true;
+        }
+    }
+
+    /// What going back would do, once it was asked for. `name` is the program whose
+    /// rules it is about, if not all. It waits until all its programs are `found`.
+    /// Whether it was confirmed.
+    fn restore_question(
+        &mut self,
+        ui: &mut Ui,
+        restoring: &Restoring,
+        name: Option<&str>,
+        found: bool,
+    ) -> bool {
+        if !self.firewall_ui.confirm_restore || restoring.ops.is_empty() {
+            return false;
+        }
+        let apps = self.controller.config().map_or(&[][..], |c| &c.apps);
+        let unlocks = restoring.ops.iter().any(|op| {
+            let Op::Delete(rule) = op else {
+                return false;
+            };
+            let program = rule.program.as_deref();
+            program.is_some_and(|program| apps.iter().any(|a| same_image(&a.path, program)))
+        });
+        let names = Names::new(self);
+        let busy = self.loader.is_busy();
+        let (mut confirmed, mut cancelled) = (false, false);
+        theme::notice(ui, AMBER, |ui| {
+            let title = match name {
+                Some(name) => tf!("Restore the rules of “{}” as they were before Argus?", name),
+                None => t!("Restore all rules as they were before Argus?").to_owned(),
+            };
+            ui.label(RichText::new(title).color(AMBER).strong());
+            if restoring.own > 0 {
+                ui.label(tf!(
+                    "Rules made by Argus that will be deleted: {}",
+                    restoring.own
+                ));
+            }
+            if restoring.others > 0 {
+                ui.label(tf!(
+                    "Rules changed by Argus that will be as before: {}",
+                    restoring.others
+                ));
+            }
+            if restoring.lost > 0 {
+                ui.label(tf!(
+                    "Rules that were changed again outside Argus and stay as they are: {}",
+                    restoring.lost
+                ));
+            }
+            if unlocks {
+                ui.label(t!(
+                    "Protected apps lose their second lock. While Argus runs, it protects them as before."
+                ));
+            }
+            ui.label(theme::muted(t!(
+                "What earlier versions of Argus changed in rules of other programs was not written down, so it stays as it is."
+            )));
+            CollapsingHeader::new(t!("Which rules exactly"))
+                .id_salt("restored rules")
+                .show(ui, |ui| {
+                    ScrollArea::vertical()
+                        .id_salt("restored rules list")
+                        .max_height(180.0)
+                        .show(ui, |ui| list_ops(ui, &restoring.ops, &names));
+                });
+            ui.add_space(2.0);
+            ui.horizontal(|ui| {
+                let restore = theme::primary(t!("Restore"));
+                confirmed = ui.add_enabled(found && !busy, restore).clicked();
+                cancelled = ui.add(theme::quiet(t!("Cancel"))).clicked();
+                if !found {
+                    ui.label(theme::muted(t!(
+                        "Looking for the other programs of this app…"
+                    )));
+                }
+            });
+        });
+        if confirmed || cancelled {
+            self.firewall_ui.confirm_restore = false;
+        }
+        confirmed
     }
 
     /// Writes changes that the notice afterwards offers to take back.
@@ -605,14 +757,24 @@ impl Dashboard {
         let admin = self.controller.is_administrator();
         let mut navigation = Nav::Stay;
         self.firewall_ui.here = Some((page.path.clone(), page.name.clone()));
-        if ui
-            .add(theme::quiet(format!("‹  {}", t!("Windows Firewall"))))
-            .clicked()
-        {
-            navigation = Nav::Go(Page::List);
-        }
-        ui.add_space(4.0);
         let program = page.path.clone();
+        // Everything that a choice on this page may have changed.
+        let parts = page.parts.iter().flatten().map(|(part, _)| &*part.path);
+        let programs: Vec<&Path> = parts.chain([&*program]).collect();
+        let originals = &self.loader.originals;
+        let restoring = originals.restore(&firewall.rules, Some(&programs));
+        let back = |ui: &mut Ui| {
+            if ui
+                .add(theme::quiet(format!("‹  {}", t!("Windows Firewall"))))
+                .clicked()
+            {
+                navigation = Nav::Go(Page::List);
+            }
+        };
+        theme::row(ui, back, |ui| {
+            self.restore_button(ui, &restoring, admin, t!("Reset the rules"));
+        });
+        ui.add_space(4.0);
         ui.horizontal(|ui| {
             let (rect, _) = ui.allocate_exact_size(vec2(52.0, 52.0), Sense::hover());
             let names = Names::new(self);
@@ -633,6 +795,15 @@ impl Dashboard {
         ui.add_space(6.0);
         self.read_only_banner(ui, admin, actions);
         self.notice_banner(ui);
+        let found = page.parts.is_some();
+        if self.restore_question(ui, &restoring, Some(&page.name), found) {
+            let message = tf!(
+                "The rules of “{}” are as they were before Argus.",
+                page.name
+            );
+            let next = ProgramPage::new(program.clone(), page.name.clone(), None);
+            self.write_with_undo(restoring.ops, message, Page::Program(Box::new(next)));
+        }
         ScrollArea::vertical()
             .id_salt(("program page", &program))
             .auto_shrink(false)
@@ -776,14 +947,26 @@ impl Dashboard {
                 )));
             }
 
-            let lifts = choice.is_some_and(|c| c != Allowance::Blocked)
-                && foreign_blocks(&firewall.rules, &program, Direction::Outbound)
-                    .next()
-                    .is_some();
-            if lifts {
+            // "No limits" adds no way past the tunnel that the client keeps closed.
+            let client_holds = now == Verdict::ByTunnelClient && choice == Some(Allowance::Free);
+            if client_holds {
                 ui.label(RichText::new(t!(
-                    "The block that keeps the program offline now will be switched off. Taking the change back switches it on again."
+                    "The tunnel client still lets it out only through the tunnel: Argus does not open a way past it."
                 )).color(AMBER));
+            }
+            let lifts = page
+                .choice
+                .and_then(|choice| lifted(&firewall.rules, &program, choice).next());
+            if let Some(rule) = lifts {
+                let text = if now.is_offline() {
+                    t!("The block that keeps the program offline now will be switched off. Taking the change back switches it on again.").to_owned()
+                } else {
+                    tf!(
+                        "The rule “{}”, made outside Argus, will be switched off. Taking the change back switches it on again.",
+                        rule.name
+                    )
+                };
+                ui.label(RichText::new(text).color(AMBER));
             }
             if choice.is_some_and(|c| c != Allowance::Blocked)
                 && fixed_blocks(&firewall.rules, &program).next().is_some()
@@ -833,7 +1016,9 @@ impl Dashboard {
             ui.horizontal(|ui| {
                 let can = admin && ready && !self.loader.is_busy();
                 save = ui.add_enabled(can, theme::primary(t!("Save"))).clicked();
-                let text = if ops.is_some() && !ready {
+                let text = if client_holds && !ready {
+                    t!("Nothing to change here")
+                } else if ops.is_some() && !ready {
                     t!("It is already set up like this")
                 } else {
                     t!("The change can be taken back")
@@ -989,46 +1174,47 @@ fn in_section(entry: &Entry, section: Section) -> bool {
     }
 }
 
-/// The block "Needs attention". The page that a click opens.
+/// The block "Needs attention": a line for each thing that is lacking, with the apps
+/// that lack it. The page that a click opens.
 fn attention(ui: &mut Ui, problems: &[Problem], admin: bool) -> Option<ProgramPage> {
     if problems.is_empty() {
         return None;
     }
     let mut opened = None;
+    let title = || RichText::new(t!("Needs attention")).color(AMBER).strong();
+    let lines: Vec<(Lack, Vec<&Problem>)> = Lack::ALL
+        .into_iter()
+        .map(|kind| (kind, problems.iter().filter(|p| p.kind == kind).collect()))
+        .filter(|(_, apps): &(Lack, Vec<&Problem>)| !apps.is_empty())
+        .collect();
+    let one_line = lines.len() == 1;
     theme::notice(ui, AMBER, |ui| {
-        ui.label(
-            RichText::new(tf!("Needs attention: {}", problems.len()))
-                .color(AMBER)
-                .strong(),
-        );
-        for problem in problems.iter().take(3) {
-            ui.add_space(4.0);
-            let clicked = theme::row(
-                ui,
-                |ui| {
-                    ui.vertical(|ui| {
-                        ui.label(RichText::new(&problem.name).strong());
-                        ui.label(&problem.text);
-                    });
-                },
-                |ui| {
-                    ui.add_enabled(admin, theme::primary(problem.button))
-                        .clicked()
-                },
-            );
-            if clicked {
-                opened = Some(ProgramPage::new(
-                    problem.path.clone(),
-                    problem.name.clone(),
-                    Some(problem.choice),
-                ));
-            }
+        if !one_line {
+            ui.label(title());
         }
-        if problems.len() > 3 {
-            ui.label(theme::muted(tf!(
-                "And {} more: see “My apps” below.",
-                problems.len() - 3
-            )));
+        for (kind, apps) in &lines {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
+                ui.spacing_mut().button_padding = vec2(12.0, 4.0);
+                ui.spacing_mut().interact_size.y = 30.0;
+                if one_line {
+                    ui.label(title());
+                }
+                ui.label(kind.title()).on_hover_text(kind.explanation());
+                for app in apps {
+                    let button = theme::quiet(format!("{}  ›", app.name));
+                    let button = ui
+                        .add_enabled(admin, button)
+                        .on_hover_text(kind.explanation());
+                    if button.clicked() {
+                        opened = Some(ProgramPage::new(
+                            app.path.clone(),
+                            app.name.clone(),
+                            Some(app.choice),
+                        ));
+                    }
+                }
+            });
         }
     });
     opened
@@ -1052,15 +1238,23 @@ fn explain(firewall: &Firewall, program: &Path, now: Verdict, protected: bool) -
         Verdict::TunnelLock => lines.push(
             t!("Without the tunnel there is no network, even while Argus is closed or updates.").into(),
         ),
-        Verdict::ByTunnelClient => lines.push(
-            t!("Your tunnel client lets programs out only through the tunnel.").into(),
-        ),
+        Verdict::ByTunnelClient => {
+            lines.push(t!("Your tunnel client lets programs out only through the tunnel.").into());
+            lines.push(
+                t!("These are rules of the tunnel client, not of this program: Windows blocks every program without a permission of its own, and the client allows only the tunnel. Argus does not change them.").into(),
+            );
+        }
         Verdict::Online => lines.push(t!("Nothing keeps the program from the internet.").into()),
         Verdict::Local => lines.push(Allowance::Local.hint().into()),
         Verdict::Web => lines.push(t!("Only websites open, other connections are closed.").into()),
         Verdict::Limited => lines.push(
             t!("Its rules allow only some ports or addresses. They are listed under “Details for experts”.").into(),
         ),
+    }
+    if protected && now == Verdict::ByTunnelClient {
+        lines.push(
+            t!("If the client removes them, only Argus holds the app. “Only through the tunnel” below adds a rule of its own that stays.").into(),
+        );
     }
     if protected && !now.is_locked() && !now.is_offline() {
         lines.push(
