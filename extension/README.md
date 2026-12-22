@@ -23,6 +23,8 @@ newer) and Firefox 128 or newer. It is Manifest V3 and needs no build step.
   error, and offers the current one.
 - A rule can be switched off in one browser. It stays in Argus and in other browsers,
   and the journal of Argus notes the change.
+- In Chromium browsers a rule can also set **cookies** for its site: as set in the
+  browser, kept until the browser closes, or blocked. See "Settings of the browser".
 - At a wrong exit, while Argus checks a new exit, and while Argus cannot be reached,
   pages of the site are replaced by a page of Argus that says why. Everything else the
   site would load is blocked. The page opens the site by itself once the exit fits.
@@ -53,6 +55,38 @@ If the popup says that the browser started another copy of Argus, a host from be
 still running. Argus has corrected the registration by then; reload the extension or
 restart the browser. The journal of Argus names the file.
 
+## Settings of the browser
+
+What a rule sets besides the exits belongs to this browser: it is kept in the storage of
+the extension, not in Argus, and needs no confirmation there.
+
+| | Chromium browsers | Firefox |
+|---|---|---|
+| Cookies: as in the browser, until the browser closes, blocked | yes | no |
+
+Firefox gives extensions no `contentSettings`, and nothing else that blocks the cookies
+of a single site reliably, so the controls are not shown there.
+
+- "Allow" sets nothing: what the user has chosen in the browser applies.
+- A setting covers what its rule covers, with or without the subdomains. The most specific
+  rule that sets anything decides.
+- The extension takes back what it has set when the rule is deleted or moved to another
+  site, when the setting goes back to the default, and when the rule or the extension is
+  switched off in this browser. The browser keeps the settings of extensions apart from
+  the user's own, so those stay as they were. While Argus cannot be reached, the settings
+  stay.
+- Blocking cookies does not delete those already stored.
+
+## Permissions
+
+| Permission | What for |
+|---|---|
+| `nativeMessaging` | To ask Argus |
+| `declarativeNetRequest`, access to all sites | To close any site a rule may name |
+| `tabs` | To know which site is open, and to move open pages of a closed site |
+| `storage`, `alarms` | To remember the state, and to look for Argus again every minute |
+| `contentSettings`, optional | For the settings of the browser above. The browser asks for it when one is used for the first time; Chrome says that the extension can change settings that control websites' access to features such as cookies, JavaScript, geolocation, microphone or camera. The extension uses only those in the table |
+
 ## How it is built
 
 | File | What it does |
@@ -65,10 +99,11 @@ restart the browser. The journal of Argus names the file.
 | `style.css`, `blocked.css` | The look of Argus: colors, Geologica and Golos Text |
 | `demo.js` | States for a look without a browser: serve the folder and open `popup.html?demo=wrong` |
 
-The protocol is in `src/browser.rs`. Tests of the shared logic:
+The protocol is in `src/browser.rs`. Tests of the shared logic, and of the background
+script in a make-believe browser:
 
 ```powershell
-node --test extension/test/common.test.js
+node --test extension/test/common.test.js extension/test/background.test.js
 ```
 
 ## Language
@@ -90,6 +125,6 @@ always does. A new language needs a folder in `_locales` and its code in `LANGUA
 - The time an exit was last in use is known only since Argus started.
 - Argus registers itself for the user only, which an organization can forbid by a policy
   of the browser.
-- Per-site cookies and geolocation from the mockup are not there yet, and neither are
-  the notices in the corner of the page.
+- Per-site geolocation from the mockup is not there yet, and neither are the notices in
+  the corner of the page.
 - The dashboard of Argus does not list the rules for sites yet, it only asks about them.

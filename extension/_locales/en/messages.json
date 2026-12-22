@@ -388,5 +388,35 @@
   },
   "holdUnread": {
     "message": "Argus cannot read its settings, so sites with rules stay closed"
+  },
+  "cookies": {
+    "message": "Cookies"
+  },
+  "cookiesAllow": {
+    "message": "Allow"
+  },
+  "cookiesSession": {
+    "message": "Until the browser closes"
+  },
+  "cookiesBlock": {
+    "message": "Block"
+  },
+  "cookiesAllowed": {
+    "message": "Cookies allowed"
+  },
+  "cookiesUntilClosed": {
+    "message": "Cookies until closing"
+  },
+  "cookiesBlocked": {
+    "message": "Cookies blocked"
+  },
+  "cookiesKept": {
+    "message": "Cookies already stored are not deleted."
+  },
+  "asInBrowser": {
+    "message": "As set in the browser. A click blocks it for this site."
+  },
+  "settingsNotAllowed": {
+    "message": "the browser needs your permission for that"
   }
 }

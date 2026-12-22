@@ -106,6 +106,16 @@
           </button>
         </div>
       </fieldset>
+      <div class="pair" id="settings" hidden>
+        <label class="field caps"><span data-i18n="cookies"></span>
+          <select class="select" id="cookies">
+            <option value="" data-i18n="cookiesAllow"></option>
+            <option value="session_only" data-i18n="cookiesSession"></option>
+            <option value="block" data-i18n="cookiesBlock"></option>
+          </select>
+        </label>
+      </div>
+      <p class="note" id="settings-note" data-i18n="cookiesKept" hidden></p>
       <div id="delete-box">
         <button type="button" class="text-button red" id="delete" data-i18n="deleteRule"></button>
       </div>

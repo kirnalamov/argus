@@ -84,6 +84,45 @@ test("another domain, scope or exit is a change, another order is not", () => {
   });
 });
 
+test("a setting follows the scope of its rule and the most specific rule that has one", () => {
+  const state = store(agent(NL), { settings: { "github.com": { cookies: "block" }, "app.slack.com": { cookies: "session_only" } } });
+  assert.deepStrictEqual(A.contentRules(state, "cookies"), [
+    { primaryPattern: "https://*.github.com/*", setting: "block" },
+    { primaryPattern: "http://*.github.com/*", setting: "block" },
+    { primaryPattern: "https://app.slack.com/*", setting: "session_only" },
+    { primaryPattern: "http://app.slack.com/*", setting: "session_only" },
+  ]);
+  assert.strictEqual(A.settingFor(state, "gist.github.com", "cookies").value, "block");
+  assert.strictEqual(A.settingFor(state, "files.app.slack.com", "cookies"), null);
+  // A more specific rule without a setting of its own does not lift that of the wider one.
+  state.link.agent.sites.push({ domain: "gist.github.com", subdomains: true, exits: [DE] });
+  assert.strictEqual(A.settingFor(state, "gist.github.com", "cookies").site.domain, "github.com");
+  // Nothing is wanted for a rule that is off here, and nothing with the extension off.
+  assert.strictEqual(A.contentRules({ ...state, offHere: { "github.com": true } }, "cookies").length, 2);
+  assert.strictEqual(A.settingFor({ ...state, offHere: { "github.com": true } }, "github.com", "cookies"), null);
+  assert.deepStrictEqual(A.contentRules({ ...state, enabled: false }, "cookies"), []);
+  // Nor for a value that is unknown or no rule stands for.
+  assert.deepStrictEqual(A.contentRules({ ...state, settings: { "github.com": { cookies: "allow" }, "x.org": { cookies: "block" } } }, "cookies"), []);
+});
+
+test("the browser's settings are cleared only when something is taken back", () => {
+  const rule = (host, setting) => ({ primaryPattern: `https://${host}/*`, setting });
+  const [a, b] = [rule("a.org", "block"), rule("b.org", "block")];
+  assert.deepStrictEqual(A.contentChange([a], [a]), { clear: false, set: [] });
+  assert.deepStrictEqual(A.contentChange([a], [a, b]), { clear: false, set: [b] });
+  const softer = rule("a.org", "session_only");
+  assert.deepStrictEqual(A.contentChange([a, b], [softer, b]), { clear: false, set: [softer] });
+  assert.deepStrictEqual(A.contentChange([a, b], [b]), { clear: true, set: [b] });
+  assert.deepStrictEqual(A.contentChange(null, [a]), { clear: true, set: [a] });
+});
+
+test("only settings other than the browser's own are kept", () => {
+  const kept = A.withSettings(undefined, "a.org", { cookies: "block", sound: "block" });
+  assert.deepStrictEqual(kept, { "a.org": { cookies: "block" } });
+  assert.deepStrictEqual(A.withSettings(kept, "a.org", { cookies: null }), {});
+  assert.deepStrictEqual(A.withSettings(kept, "a.org", null), {});
+});
+
 test("rules heard before go on closing while Argus cannot read its settings", () => {
   const known = { sites: [github], exits: [NL], at: 1 };
   const kept = (change) => {

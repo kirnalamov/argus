@@ -154,6 +154,72 @@
     return form.exits.find((exit) => exit.chosen && !known(exit)) || null;
   }
 
+  /**
+   * What a rule can also set for its site in this browser, besides the browser's own
+   * setting, which is the default. The names are those of `contentSettings`.
+   */
+  const SETTINGS = { cookies: ["session_only", "block"] };
+
+  /** Whether the browser lets an extension set this for single sites. Firefox does not. */
+  function canSet() {
+    return Boolean(api && api.permissions) && !(root.browser && root.browser.runtime && root.browser.runtime.getBrowserInfo);
+  }
+
+  /** What a rule itself sets, or null for the browser's own setting. */
+  function ownSetting(store, site, kind) {
+    const own = store.settings && store.settings[site.domain];
+    return own && SETTINGS[kind].includes(own[kind]) ? own[kind] : null;
+  }
+
+  /** Whether a rule is in force in this browser, whatever the exit. */
+  function inForce(store, site) {
+    return store.enabled !== false && !(store.offHere && store.offHere[site.domain]);
+  }
+
+  /**
+   * What is set for a host, and by which rule: `{ value, site }`, or null. The browser
+   * lets the most specific rule that sets anything decide.
+   */
+  function settingFor(store, host, kind) {
+    const sites = knownSites(store).filter((site) => inForce(store, site) && ownSetting(store, site, kind));
+    const site = ruleFor(sites, host);
+    return site ? { value: ownSetting(store, site, kind), site } : null;
+  }
+
+  /** Everything the extension wants set in the browser: `[{ primaryPattern, setting }]`. */
+  function contentRules(store, kind) {
+    const rules = [];
+    for (const site of knownSites(store)) {
+      const setting = inForce(store, site) && ownSetting(store, site, kind);
+      if (!setting) continue;
+      const host = (site.subdomains ? "*." : "") + site.domain;
+      for (const scheme of ["https", "http"]) rules.push({ primaryPattern: `${scheme}://${host}/*`, setting });
+    }
+    return rules;
+  }
+
+  /**
+   * The way from what the extension has set to what it wants. The browser can only clear
+   * all that the extension has set at once, so that happens only if something goes.
+   * Without a known `before` everything is set anew.
+   */
+  function contentChange(before, after) {
+    const has = (rules, rule) => rules.some((one) => one.primaryPattern === rule.primaryPattern);
+    const clear = !before || before.some((rule) => !has(after, rule));
+    const same = (rule) =>
+      before.some((one) => one.primaryPattern === rule.primaryPattern && one.setting === rule.setting);
+    return { clear, set: clear ? after : after.filter((rule) => !same(rule)) };
+  }
+
+  /** The stored settings with those of one rule replaced. Defaults are not stored. */
+  function withSettings(settings, domain, own) {
+    const all = { ...(settings || {}) };
+    const kept = Object.entries(own || {}).filter(([kind, value]) => SETTINGS[kind] && SETTINGS[kind].includes(value));
+    if (kept.length) all[domain] = Object.fromEntries(kept);
+    else delete all[domain];
+    return all;
+  }
+
   function isClosed(verdict) {
     return verdict === "wrong" || verdict === "checking" || verdict === "no_argus";
   }
@@ -439,6 +505,13 @@
     siteFrom,
     sameSite,
     strangeExit,
+    SETTINGS,
+    canSet,
+    ownSetting,
+    settingFor,
+    contentRules,
+    contentChange,
+    withSettings,
     isClosed,
     blockRules,
     baseDomain,

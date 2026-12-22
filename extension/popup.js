@@ -9,11 +9,17 @@ const $ = (id) => document.getElementById(id);
 /** Opened as a plain page, for a look at the design: popup.html?demo=wrong. */
 const DEMO = !(api && api.storage) ? new URLSearchParams(location.search).get("demo") || "open" : null;
 
+/** What the popup shows of the extension's storage. */
+const STORED = ["enabled", "offHere", "link", "known", "language", "edit", "settings"];
 let store = {};
 let host = null;
 let translated = false;
 /** The form while it is open: { rule, exits, countries }, where `rule` is the one being edited. */
 let form = null;
+/** Whether the browser can set cookies and the like for single sites. */
+const CAN_SET = DEMO ? new URLSearchParams(location.search).get("browser") !== "firefox" : A.canSet();
+/** Whether the person has allowed the extension to do it. */
+let allowed = Boolean(DEMO);
 /** The person has left the form although Argus still asks. */
 let leftWaiting = false;
 
@@ -24,6 +30,8 @@ const ICONS = {
     '<svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2 14.5 13.5h-13z"/><path d="M8 6.5v3"/><path d="M8 11.6v.1"/></svg>',
   lock:
     '<svg aria-hidden="true" class="lock" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="7" width="10" height="7" rx="1.5"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/></svg>',
+  cookies:
+    '<svg aria-hidden="true" width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M12.4 7.6A5.5 5.5 0 1 1 6.4 1.6a2 2 0 0 0 2.4 2.4 2 2 0 0 0 3.6 3.6z"/><path d="M5 6h.01M7.5 9h.01M4.6 9.4h.01"/></svg>',
   pencil:
     '<svg aria-hidden="true" class="pencil" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M10.5 3 13 5.5 5.5 13H3v-2.5z"/></svg>',
 };
@@ -304,8 +312,70 @@ function renderSite(sites, enabled, agent) {
     card.append(line, element("p", "", t(A.countriesOf(site).length ? "switchExitCountry" : "switchExit", [A.needs(site)])));
   } else {
     open.append(line);
+    if (CAN_SET && enabled && verdict !== "off_here") card.append(siteChips(site));
   }
   $("site-card").replaceChildren(card);
+}
+
+// What a rule also sets in this browser. Argus has no part in it.
+
+/** What the chips say for each setting; "" is the browser's own. */
+const CHIP_TEXTS = {
+  cookies: { "": "cookiesAllowed", session_only: "cookiesUntilClosed", block: "cookiesBlocked" },
+};
+
+/**
+ * Asks the browser for the permission if it is missing. The browser asks the person only
+ * right after a click, so nothing may be waited for before.
+ */
+function askPermission() {
+  if (allowed) return Promise.resolve(true);
+  return api.permissions.request({ permissions: ["contentSettings"] }).then(
+    (yes) => (allowed = yes),
+    () => false,
+  );
+}
+
+/** The settings of the site on its card, each switched by a click. */
+function siteChips(site) {
+  const chips = element("div", "chips");
+  for (const kind of Object.keys(A.SETTINGS)) {
+    const now = A.settingFor(store, host, kind);
+    const chip = element("button", "chip", t(CHIP_TEXTS[kind][now ? now.value : ""]));
+    chip.type = "button";
+    chip.setAttribute("aria-pressed", String(Boolean(now)));
+    chip.insertAdjacentHTML("afterbegin", ICONS[kind]);
+    if (now && now.site.domain !== site.domain) {
+      // Set by a wider rule: changing this one would not lift it.
+      chip.disabled = true;
+      chip.title = t("byRuleFor", [now.site.domain]);
+    } else {
+      chip.title = now ? (kind === "cookies" ? t("cookiesKept") : "") : t("asInBrowser");
+      chip.addEventListener("click", () => flip(site, kind, now ? null : "block"));
+    }
+    chips.append(chip);
+  }
+  return chips;
+}
+
+async function flip(site, kind, value) {
+  const before = store.settings;
+  const asked = value ? askPermission() : Promise.resolve(true);
+  // The browser may close the popup while it asks, so the wish is written down at once.
+  // It has no effect without the permission.
+  const own = { ...((before || {})[site.domain] || {}), [kind]: value };
+  await save({ settings: A.withSettings(before, site.domain, own) });
+  if (!(await asked)) await save({ settings: before || {} });
+}
+
+/** The settings as the form says them. */
+function chosenSettings() {
+  return CAN_SET ? Object.fromEntries(Object.keys(A.SETTINGS).map((kind) => [kind, $(kind).value || null])) : {};
+}
+
+function settingsChanged() {
+  const own = (form.rule && (store.settings || {})[form.rule.domain]) || {};
+  return CAN_SET && Object.entries(chosenSettings()).some(([kind, value]) => value !== (own[kind] || null));
 }
 
 /** What Argus is asking about, or null. */
@@ -336,8 +406,11 @@ function ruleRow(site, enabled) {
 
 // The form of a rule.
 
-/** Opens the form for a rule, or for a new one. `change` is an edit made before. */
-function openForm(rule, change) {
+/**
+ * Opens the form for a rule, or for a new one. `change` and `settings` are an edit made
+ * before.
+ */
+function openForm(rule, change, settings) {
   const agent = store.link && store.link.agent;
   const start = A.formFor(rule, change ? null : host, agent);
   form = { rule: rule || null, exits: start.exits, countries: start.countries };
@@ -359,6 +432,10 @@ function openForm(rule, change) {
   $("add-error").hidden = true;
   $("add-ip").hidden = true;
   $("delete-box").hidden = !rule;
+  $("settings").hidden = !CAN_SET;
+  for (const kind of Object.keys(A.SETTINGS)) {
+    $(kind).value = (settings ? settings[kind] : rule && A.ownSetting(store, rule, kind)) || "";
+  }
   askToDelete(false);
   setWaiting(false);
   renderScope();
@@ -378,6 +455,7 @@ function closeForm() {
 /** Leaves the form. Argus goes on asking, if it asks. */
 function leaveForm() {
   leftWaiting = !$("waiting").hidden;
+  if (!DEMO && store.edit && store.edit.state === "draft") api.storage.local.remove("edit");
   closeForm();
 }
 
@@ -445,7 +523,8 @@ function renderExits() {
 function renderChange() {
   const { rule } = form;
   const filled = filledIn();
-  $("add-submit").disabled = Boolean(rule) && A.sameSite(rule, A.siteFrom(filled, rule));
+  $("add-submit").disabled = Boolean(rule) && A.sameSite(rule, A.siteFrom(filled, rule)) && !settingsChanged();
+  $("settings-note").hidden = !CAN_SET || $("cookies").value !== "block";
   const agent = store.link && store.link.agent;
   const strange = A.strangeExit(filled, rule, agent);
   $("strange").hidden = !strange;
@@ -511,14 +590,14 @@ function askToDelete(asking) {
 }
 
 /** Asks Argus for a change. It asks the user itself if the change opens anything. */
-async function change(wanted) {
+async function change(wanted, settings) {
   $("add-error").hidden = true;
   $("add-submit").disabled = true;
   $("delete-yes").disabled = true;
   leftWaiting = false;
   let error;
   try {
-    const reply = await send({ type: "change_site", change: wanted });
+    const reply = await send({ type: "change_site", change: wanted, settings });
     error = reply && reply.error;
   } catch (failure) {
     error = String(failure && failure.message);
@@ -535,7 +614,7 @@ async function change(wanted) {
   }
 }
 
-function submit(event) {
+async function submit(event) {
   event.preventDefault();
   if (!$("add-ip").hidden && !addTypedExit()) return;
   const filled = filledIn();
@@ -548,7 +627,28 @@ function submit(event) {
     showError(t("needsExitChoice"));
     return;
   }
-  change({ old: form.rule ? form.rule.domain : null, new: site });
+  const { rule } = form;
+  const settings = chosenSettings();
+  // First of all, while the browser still counts it as an answer to the click.
+  const asked = Object.values(settings).some(Boolean) ? askPermission() : Promise.resolve(true);
+  const wanted = { old: rule ? rule.domain : null, new: site };
+  if (!allowed) {
+    // The browser may close the popup while it asks. The form comes back then.
+    await save({ edit: { change: wanted, settings, state: "draft", error: null } });
+    await asked;
+    await api.storage.local.remove("edit");
+  }
+  if (!(await asked)) {
+    if (form) showError(t("settingsNotAllowed"));
+    return;
+  }
+  if (rule && A.sameSite(rule, site)) {
+    // Argus has nothing to save, only this browser.
+    await save({ settings: A.withSettings(store.settings, rule.domain, settings) });
+    closeForm();
+  } else {
+    change(wanted, settings);
+  }
 }
 
 /** Shows what Argus asks about, or how that ended, also if the popup was closed. */
@@ -561,7 +661,7 @@ function followEdit() {
   if (edit.state === "asking" && leftWaiting) return;
   if (!form) {
     const rule = edit.change.old && A.knownSites(store).find((site) => site.domain === edit.change.old);
-    openForm(rule || null, edit.change);
+    openForm(rule || null, edit.change, edit.settings);
   }
   setWaiting(edit.state === "asking");
   if (edit.state === "failed") {
@@ -573,7 +673,7 @@ function followEdit() {
 // Start.
 
 async function load() {
-  if (!DEMO) store = await api.storage.local.get(["enabled", "offHere", "link", "known", "language", "edit"]);
+  if (!DEMO) store = await api.storage.local.get(STORED);
   // The language of Argus, not of the browser; the texts follow when it changes.
   if ((await A.useLanguage(A.pickLanguage(store))) || !translated) {
     translated = true;
@@ -604,6 +704,12 @@ async function currentHost() {
 async function start() {
   if (DEMO) store = globalThis.ArgusDemo(DEMO);
   host = await currentHost();
+  if (CAN_SET && !DEMO) {
+    allowed = await api.permissions.contains({ permissions: ["contentSettings"] });
+    api.permissions.onAdded.addListener(() => (allowed = true));
+    // Wishes that the person then did not allow have never had an effect.
+    if (!allowed) await api.storage.local.remove("settings");
+  }
   $("power").addEventListener("click", () => save({ enabled: store.enabled === false }));
   $("open-argus").addEventListener("click", () => send({ type: "open_argus" }));
   $("add-button").addEventListener("click", () => openForm(null));
@@ -614,6 +720,7 @@ async function start() {
   $("delete-no").addEventListener("click", () => askToDelete(false));
   $("delete-yes").addEventListener("click", () => change({ old: form.rule.domain, new: null }));
   for (const scope of document.querySelectorAll('input[name="scope"]')) scope.addEventListener("change", renderChange);
+  for (const kind of Object.keys(A.SETTINGS)) $(kind).addEventListener("change", renderChange);
   $("site").addEventListener("input", renderScope);
   $("other-ip").addEventListener("click", () => {
     $("add-ip").hidden = false;

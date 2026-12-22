@@ -83,6 +83,11 @@ globalThis.ArgusDemo = function (name) {
         problem: null,
       },
     },
+    cookies: {
+      ...base,
+      settings: { "github.com": { cookies: "block" } },
+      link: { connected: true, agent: agent(NL), problem: null },
+    },
     empty: { enabled: true, link: { connected: true, agent: { ...agent(NL), sites: [] }, problem: null } },
   };
   // The form of a rule, on top of the state with the right exit.
@@ -93,6 +98,7 @@ globalThis.ArgusDemo = function (name) {
     edit: states.open,
     edit_typo: states.typo,
     edit_country: states.country,
+    edit_cookies: states.cookies,
     delete: states.open,
     asking: { ...states.open, ...edit("asking", null) },
     failed: {
@@ -106,6 +112,6 @@ globalThis.ArgusDemo = function (name) {
 /** Opens the part of the popup that a state is about. */
 globalThis.ArgusDemo.show = function (name, popup) {
   if (name === "add") popup.openForm(null);
-  if (["edit", "edit_typo", "edit_country", "delete"].includes(name)) popup.openForm(popup.sites()[0]);
+  if (["edit", "edit_typo", "edit_country", "edit_cookies", "delete"].includes(name)) popup.openForm(popup.sites()[0]);
   if (name === "delete") popup.askToDelete(true);
 };

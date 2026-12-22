@@ -7,9 +7,13 @@
 // - offHere: { domain: true } for rules switched off in this browser;
 // - link: { connected, agent, problem } as the host last told;
 // - known: { sites, exits, at } from the last time Argus answered;
-// - edit: { change, state, error }: a change of a rule that Argus asks the user about
-//   ("asking"), or that did not happen ("failed"). The popup closes as soon as the user
-//   turns to the window of Argus, so it finds here what it was about.
+// - settings: { domain: { cookies: "block" } }: what a rule also sets in this browser;
+// - applied: { cookies: [{ primaryPattern, setting }] }: what the extension has set in the
+//   browser, or null while that is not certain;
+// - edit: { change, settings, state, error }: a change of a rule that Argus asks the user about
+//   ("asking"), that did not happen ("failed"), or that waits for a permission of the
+//   browser ("draft"). The popup closes as soon as the user turns to another window, so it
+//   finds here what it was about.
 "use strict";
 
 if (typeof importScripts === "function" && !globalThis.Argus) {
@@ -131,16 +135,26 @@ function ask(request, asking) {
   });
 }
 
-/** Changes a rule, and keeps in the storage what the user is asked about. */
-async function changeSite(change) {
+/**
+ * Changes a rule, and keeps in the storage what the user is asked about. `settings` are
+ * those of this browser for the rule; they follow once Argus has saved it.
+ */
+async function changeSite(change, settings) {
   let asked = null;
   const error = await ask({ type: "change_site", change }, () => {
-    asked = api.storage.local.set({ edit: { change, state: "asking", error: null } });
+    asked = api.storage.local.set({ edit: { change, settings, state: "asking", error: null } });
   });
   if (asked) {
     await asked;
-    if (error) await api.storage.local.set({ edit: { change, state: "failed", error } });
+    if (error) await api.storage.local.set({ edit: { change, settings, state: "failed", error } });
     else await api.storage.local.remove("edit");
+  }
+  if (!error) {
+    const store = await api.storage.local.get("settings");
+    let all = store.settings;
+    if (change.old) all = A.withSettings(all, change.old, null);
+    if (change.new) all = A.withSettings(all, change.new.domain, settings);
+    await api.storage.local.set({ settings: all });
   }
   return error;
 }
@@ -179,8 +193,50 @@ async function applyNow() {
   }
 }
 
+let setting = Promise.resolve();
+
+/** Sets in the browser what the rules want, and takes back what they no longer want. */
+function applySettings(anew) {
+  setting = setting.then(() => applySettingsNow(anew)).catch((error) => console.error("Argus:", error));
+  return setting;
+}
+
+async function applySettingsNow(anew) {
+  // Missing in Firefox, and until the user has allowed it. Nothing is set then.
+  if (!api.contentSettings) return;
+  const store = await api.storage.local.get(["enabled", "offHere", "link", "known", "settings", "applied"]);
+  for (const kind of Object.keys(A.SETTINGS)) {
+    const wanted = A.contentRules(store, kind);
+    const applied = anew ? null : (store.applied || {})[kind];
+    const { clear, set } = A.contentChange(applied, wanted);
+    if (!clear && !set.length) continue;
+    const note = async (rules) => {
+      store.applied = { ...store.applied, [kind]: rules };
+      await api.storage.local.set({ applied: store.applied });
+    };
+    // If the background ends halfway, everything is set anew next time.
+    await note(null);
+    // Only what this extension has set. The user's own settings lie below it.
+    if (clear) await api.contentSettings[kind].clear({});
+    for (const rule of set) await api.contentSettings[kind].set(rule);
+    await note(wanted);
+  }
+}
+
+/** Forgets the settings of rules that Argus no longer has. */
+async function forgetSettings(before, now) {
+  const gone = before.filter((site) => !now.some((other) => other.domain === site.domain));
+  if (!gone.length) return;
+  const { settings } = await api.storage.local.get("settings");
+  const left = gone.reduce((all, site) => A.withSettings(all, site.domain, null), settings);
+  if (Object.keys(left).length !== Object.keys(settings || {}).length) await api.storage.local.set({ settings: left });
+}
+
 api.storage.onChanged.addListener(async (changes, area) => {
   if (area !== "local") return;
+  if (changes.known && changes.known.oldValue && changes.known.newValue) {
+    forgetSettings(changes.known.oldValue.sites, changes.known.newValue.sites);
+  }
   if (changes.offHere) {
     const before = changes.offHere.oldValue || {};
     const now = changes.offHere.newValue || {};
@@ -190,12 +246,13 @@ api.storage.onChanged.addListener(async (changes, area) => {
     }
   }
   if (changes.enabled || changes.offHere || changes.link || changes.known) apply();
+  if (changes.enabled || changes.offHere || changes.link || changes.known || changes.settings) applySettings();
 });
 
 api.runtime.onMessage.addListener((message, sender, reply) => {
   if (sender.id !== api.runtime.id) return false;
   if (message.type === "change_site") {
-    changeSite(message.change).then((error) => reply({ error }));
+    changeSite(message.change, message.settings).then((error) => reply({ error }));
     return true;
   }
   if (message.type === "open_argus") {
@@ -214,8 +271,18 @@ api.runtime.onMessage.addListener((message, sender, reply) => {
 // The link may have broken while the background slept.
 api.alarms.create("argus-link", { periodInMinutes: 1 });
 api.alarms.onAlarm.addListener(() => connect());
-api.runtime.onStartup.addListener(() => connect());
-api.runtime.onInstalled.addListener(() => connect());
+api.runtime.onStartup.addListener(() => {
+  connect();
+  // The browser may have forgotten what was set.
+  applySettings(true);
+});
+api.runtime.onInstalled.addListener(() => {
+  connect();
+  applySettings(true);
+});
+if (api.permissions && api.permissions.onAdded) {
+  api.permissions.onAdded.addListener(() => applySettings());
+}
 
 // Errors are told in the language Argus showed last until it answers again. Whatever
 // Argus was asking about when the background ended, its answer will not come here.

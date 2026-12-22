@@ -388,5 +388,35 @@
   },
   "holdUnread": {
     "message": "Argus не смог прочитать свои настройки, поэтому сайты с правилами закрыты"
+  },
+  "cookies": {
+    "message": "Куки"
+  },
+  "cookiesAllow": {
+    "message": "Разрешить"
+  },
+  "cookiesSession": {
+    "message": "До закрытия браузера"
+  },
+  "cookiesBlock": {
+    "message": "Запретить"
+  },
+  "cookiesAllowed": {
+    "message": "Куки разрешены"
+  },
+  "cookiesUntilClosed": {
+    "message": "Куки до закрытия"
+  },
+  "cookiesBlocked": {
+    "message": "Куки запрещены"
+  },
+  "cookiesKept": {
+    "message": "Уже сохранённые куки не удаляются."
+  },
+  "asInBrowser": {
+    "message": "Как настроено в браузере. Нажмите, чтобы запретить для этого сайта."
+  },
+  "settingsNotAllowed": {
+    "message": "для этого браузеру нужно ваше разрешение"
   }
 }
