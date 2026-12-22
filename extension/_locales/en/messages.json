@@ -418,5 +418,20 @@
   },
   "settingsNotAllowed": {
     "message": "the browser needs your permission for that"
+  },
+  "location": {
+    "message": "Location"
+  },
+  "locationAsk": {
+    "message": "Ask"
+  },
+  "locationBlock": {
+    "message": "Block"
+  },
+  "locationAsks": {
+    "message": "Location: will ask"
+  },
+  "locationBlocked": {
+    "message": "Location blocked"
   }
 }

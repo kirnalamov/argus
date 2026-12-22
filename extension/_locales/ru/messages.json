@@ -418,5 +418,20 @@
   },
   "settingsNotAllowed": {
     "message": "для этого браузеру нужно ваше разрешение"
+  },
+  "location": {
+    "message": "Геопозиция"
+  },
+  "locationAsk": {
+    "message": "Спрашивать"
+  },
+  "locationBlock": {
+    "message": "Запретить"
+  },
+  "locationAsks": {
+    "message": "Геопозиция: спросит"
+  },
+  "locationBlocked": {
+    "message": "Геопозиция запрещена"
   }
 }

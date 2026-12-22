@@ -158,7 +158,7 @@
    * What a rule can also set for its site in this browser, besides the browser's own
    * setting, which is the default. The names are those of `contentSettings`.
    */
-  const SETTINGS = { cookies: ["session_only", "block"] };
+  const SETTINGS = { cookies: ["session_only", "block"], location: ["block"] };
 
   /** Whether the browser lets an extension set this for single sites. Firefox does not. */
   function canSet() {

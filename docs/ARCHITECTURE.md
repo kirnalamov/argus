@@ -634,8 +634,8 @@ if a wider rule closes the domain above it. Tabs that
 are already open on it are moved to the same page. Switching a rule off in one browser,
 or the whole extension, is kept in that browser's storage.
 
-**Settings of the browser.** In Chromium a rule can also set the cookies of its site,
-through `contentSettings`, an optional permission asked for at the first use. Argus knows
+**Settings of the browser.** In Chromium a rule can also set the cookies of its site and
+block its location, through `contentSettings`, an optional permission asked for at the first use. Argus knows
 nothing of it: it is a preference of one browser and opens no exit, so it stays in the
 extension's storage under the rule's domain. The browser can clear only everything an
 extension has set at once. So the background remembers what it has set, only adds and

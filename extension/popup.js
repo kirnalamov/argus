@@ -32,6 +32,8 @@ const ICONS = {
     '<svg aria-hidden="true" class="lock" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="7" width="10" height="7" rx="1.5"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/></svg>',
   cookies:
     '<svg aria-hidden="true" width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M12.4 7.6A5.5 5.5 0 1 1 6.4 1.6a2 2 0 0 0 2.4 2.4 2 2 0 0 0 3.6 3.6z"/><path d="M5 6h.01M7.5 9h.01M4.6 9.4h.01"/></svg>',
+  location:
+    '<svg aria-hidden="true" width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M7 12.8s4-3.7 4-7a4 4 0 0 0-8 0c0 3.3 4 7 4 7z"/><circle cx="7" cy="5.8" r="1.4"/></svg>',
   pencil:
     '<svg aria-hidden="true" class="pencil" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M10.5 3 13 5.5 5.5 13H3v-2.5z"/></svg>',
 };
@@ -322,6 +324,7 @@ function renderSite(sites, enabled, agent) {
 /** What the chips say for each setting; "" is the browser's own. */
 const CHIP_TEXTS = {
   cookies: { "": "cookiesAllowed", session_only: "cookiesUntilClosed", block: "cookiesBlocked" },
+  location: { "": "locationAsks", block: "locationBlocked" },
 };
 
 /**

@@ -85,7 +85,7 @@ globalThis.ArgusDemo = function (name) {
     },
     cookies: {
       ...base,
-      settings: { "github.com": { cookies: "block" } },
+      settings: { "github.com": { cookies: "block", location: "block" } },
       link: { connected: true, agent: agent(NL), problem: null },
     },
     empty: { enabled: true, link: { connected: true, agent: { ...agent(NL), sites: [] }, problem: null } },

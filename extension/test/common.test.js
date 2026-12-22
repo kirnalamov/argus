@@ -117,7 +117,7 @@ test("the browser's settings are cleared only when something is taken back", () 
 });
 
 test("only settings other than the browser's own are kept", () => {
-  const kept = A.withSettings(undefined, "a.org", { cookies: "block", sound: "block" });
+  const kept = A.withSettings(undefined, "a.org", { cookies: "block", location: "session_only", sound: "block" });
   assert.deepStrictEqual(kept, { "a.org": { cookies: "block" } });
   assert.deepStrictEqual(A.withSettings(kept, "a.org", { cookies: null }), {});
   assert.deepStrictEqual(A.withSettings(kept, "a.org", null), {});

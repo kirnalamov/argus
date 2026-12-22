@@ -44,7 +44,7 @@ async function start({ stored = {}, allowed = true, tabs = [] } = {}) {
   const changed = event();
   const port = { onMessage: event(), onDisconnect: event(), sent: [], postMessage: (message) => port.sent.push(message) };
   const onMessage = event();
-  const contentSettings = { cookies: new ContentSetting() };
+  const contentSettings = { cookies: new ContentSetting(), location: new ContentSetting() };
   const pick = (keys) => Object.fromEntries([keys].flat().filter((key) => key in data).map((key) => [key, structuredClone(data[key])]));
   const write = (change) => {
     const changes = {};
@@ -98,6 +98,7 @@ async function start({ stored = {}, allowed = true, tabs = [] } = {}) {
     port,
     settle,
     cookies: contentSettings.cookies,
+    location: contentSettings.location,
     write,
     allow() {
       chrome.contentSettings = contentSettings;
@@ -186,6 +187,21 @@ test("a new rule brings its settings once Argus has saved it", async () => {
   // A refused one changes nothing.
   await it.changes({ old: "github.com", new: github }, { cookies: "block" }, "refused");
   assert.deepEqual(it.data.settings, { "figma.example": { cookies: "block" } });
+});
+
+test("the location is blocked and asked for again apart from the cookies", async () => {
+  const it = await start();
+  await it.hears([github]);
+  it.write({ settings: { "github.com": { cookies: "block", location: "block" } } });
+  await it.settle();
+  assert.deepEqual(it.location.extension, blocked("*.github.com"));
+  const { clears } = it.cookies;
+  it.write({ settings: { "github.com": { cookies: "block" } } });
+  await it.settle();
+  assert.deepEqual(it.location.extension, {});
+  assert.deepEqual(it.cookies.extension, blocked("*.github.com"));
+  assert.equal(it.cookies.clears, clears, "the cookies stayed blocked all the time");
+  assert.deepEqual(it.location.user, { "https://user.example/*": "block" });
 });
 
 test("nothing is set without the permission, and at once when it comes", async () => {

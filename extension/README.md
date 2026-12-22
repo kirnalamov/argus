@@ -23,8 +23,9 @@ newer) and Firefox 128 or newer. It is Manifest V3 and needs no build step.
   error, and offers the current one.
 - A rule can be switched off in one browser. It stays in Argus and in other browsers,
   and the journal of Argus notes the change.
-- In Chromium browsers a rule can also set **cookies** for its site: as set in the
-  browser, kept until the browser closes, or blocked. See "Settings of the browser".
+- In Chromium browsers a rule can also set **cookies** for its site (as set in the
+  browser, kept until the browser closes, or blocked) and its **location** (as set in
+  the browser, or blocked). See "Settings of the browser".
 - At a wrong exit, while Argus checks a new exit, and while Argus cannot be reached,
   pages of the site are replaced by a page of Argus that says why. Everything else the
   site would load is blocked. The page opens the site by itself once the exit fits.
@@ -63,11 +64,12 @@ the extension, not in Argus, and needs no confirmation there.
 | | Chromium browsers | Firefox |
 |---|---|---|
 | Cookies: as in the browser, until the browser closes, blocked | yes | no |
+| Location: as in the browser, which mostly asks; blocked | yes | no |
 
 Firefox gives extensions no `contentSettings`, and nothing else that blocks the cookies
-of a single site reliably, so the controls are not shown there.
+or the location of a single site reliably, so the controls are not shown there.
 
-- "Allow" sets nothing: what the user has chosen in the browser applies.
+- "Allow" and "Ask" set nothing: what the user has chosen in the browser applies.
 - A setting covers what its rule covers, with or without the subdomains. The most specific
   rule that sets anything decides.
 - The extension takes back what it has set when the rule is deleted or moved to another
@@ -125,6 +127,5 @@ always does. A new language needs a folder in `_locales` and its code in `LANGUA
 - The time an exit was last in use is known only since Argus started.
 - Argus registers itself for the user only, which an organization can forbid by a policy
   of the browser.
-- Per-site geolocation from the mockup is not there yet, and neither are the notices in
-  the corner of the page.
+- The notices in the corner of the page from the mockup are not there yet.
 - The dashboard of Argus does not list the rules for sites yet, it only asks about them.
