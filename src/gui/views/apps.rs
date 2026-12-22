@@ -379,7 +379,16 @@ impl Dashboard {
                 ui.label(theme::muted(text));
                 return;
             }
-            ExitRule::Ips => self.saved_ips(ui, exit, app),
+            ExitRule::Ips => {
+                if app.allowed_ips.is_empty() {
+                    let text = t!("The list is empty, so the app will not get online with any IP.");
+                    ui.label(RichText::new(text).color(AMBER));
+                }
+                self.ip_list(ui, exit, &app.name, &mut app.allowed_ips);
+                ui.label(theme::muted(
+            t!("Some tunnels change the IP even on the same server. Then the rule “Country” suits better."),
+        ));
+            }
             ExitRule::Country => self.country(ui, exit, app),
         }
 
@@ -408,13 +417,16 @@ impl Dashboard {
         );
     }
 
-    fn saved_ips(&mut self, ui: &mut Ui, exit: Option<&ExitLocation>, app: &mut ProtectedApp) {
-        if app.allowed_ips.is_empty() {
-            let text = t!("The list is empty, so the app will not get online with any IP.");
-            ui.label(RichText::new(text).color(AMBER));
-        }
+    /// The addresses that `owner`, an app or a site, may use.
+    pub(super) fn ip_list(
+        &mut self,
+        ui: &mut Ui,
+        exit: Option<&ExitLocation>,
+        owner: &str,
+        ips: &mut Vec<SavedIp>,
+    ) {
         let mut removed = None;
-        for (number, saved) in app.allowed_ips.iter_mut().enumerate() {
+        for (number, saved) in ips.iter_mut().enumerate() {
             let is_current = exit.is_some_and(|exit| exit.ip == saved.ip);
             let country = saved.country.as_deref();
             let seen = exit.filter(|_| is_current).map(|exit| &exit.country[..]);
@@ -425,7 +437,7 @@ impl Dashboard {
                 let (rect, _) = ui.allocate_exact_size(vec2(140.0, 24.0), Sense::hover());
                 let address = saved.ip.to_string();
                 theme::cell(ui, rect, &address, FontId::monospace(14.5), TEXT);
-                let key = (app.name.clone(), saved.ip);
+                let key = (owner.to_owned(), saved.ip);
                 let text = self.ip_names.entry(key.clone());
                 let text = text.or_insert_with(|| saved.name.clone());
                 let edit = TextEdit::singleline(text)
@@ -452,20 +464,20 @@ impl Dashboard {
             });
         }
         if let Some(number) = removed {
-            app.allowed_ips.remove(number);
+            ips.remove(number);
         }
 
         ui.add_space(2.0);
         ui.horizontal_wrapped(|ui| {
             match exit {
-                Some(exit) if app.allowed_ips.iter().any(|saved| saved.ip == exit.ip) => {
+                Some(exit) if ips.iter().any(|saved| saved.ip == exit.ip) => {
                     ui.label(RichText::new(t!("Current IP saved")).color(GREEN));
                 }
                 Some(exit) => {
                     self.pictures.flag(ui, Some(&exit.country), 18.0);
                     let text = tf!("Save the current IP {}", exit.ip);
                     if ui.add(theme::primary(&text)).clicked() {
-                        app.allowed_ips.push(saved(exit));
+                        ips.push(saved(exit));
                     }
                 }
                 None => {
@@ -477,13 +489,10 @@ impl Dashboard {
                 self.new_ip = Some(NewIp::default());
             }
         });
-        self.new_ip_row(ui, app);
-        ui.label(theme::muted(
-            t!("Some tunnels change the IP even on the same server. Then the rule “Country” suits better."),
-        ));
+        self.new_ip_row(ui, ips);
     }
 
-    fn new_ip_row(&mut self, ui: &mut Ui, app: &mut ProtectedApp) {
+    fn new_ip_row(&mut self, ui: &mut Ui, ips: &mut Vec<SavedIp>) {
         let Some(new) = &mut self.new_ip else {
             return;
         };
@@ -503,8 +512,8 @@ impl Dashboard {
                 match new.text.trim().parse::<IpAddr>() {
                     Ok(ip) => {
                         done = true;
-                        if !app.allowed_ips.iter().any(|saved| saved.ip == ip) {
-                            app.allowed_ips.push(SavedIp {
+                        if !ips.iter().any(|saved| saved.ip == ip) {
+                            ips.push(SavedIp {
                                 ip,
                                 name: String::new(),
                                 country: self.controller.country(ip),

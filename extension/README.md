@@ -6,6 +6,10 @@ in its settings (`[[site]]` in `config.toml`), and the extension asks it over na
 messaging. Without Argus the extension does not know the exit, so sites with rules stay
 closed and the others open as usual.
 
+**You need** Argus newer than 0.3.3, from the [releases](https://github.com/kirnalamov/argus/releases)
+or built from this repository. Argus 0.3.3 and older do not know rules for sites: they
+have no link to the extension, and cannot read settings that contain such rules.
+
 One code base serves Chromium browsers (Chrome, Edge, Brave and others, version 121 or
 newer) and Firefox 128 or newer. It is Manifest V3 and needs no build step.
 
@@ -34,29 +38,68 @@ newer) and Firefox 128 or newer. It is Manifest V3 and needs no build step.
 - The power button switches the checks off in this browser. The protection of Windows
   apps does not change.
 
-## Install for testing
+## Install
 
-1. **Start Argus** with this version, with administrator rights as usual. It registers
+The same steps are in Argus: “Browsers” → “How to install”.
+
+1. **Get the extension.** Download
+   [this repository as an archive](https://github.com/kirnalamov/argus/archive/refs/heads/main.zip)
+   and unpack it into a folder that stays: the browser reads the extension from there at
+   every start. The extension is the folder `extension` inside.
+
+2. **Start Argus**, with administrator rights as usual. It registers
    itself with Chrome, Edge, Brave, Chromium and Firefox for the user of the desktop, so
    that they start this very file for the extension. If another copy of Argus was
    registered, for example a build of your own, the running one takes over. Removing
    Argus takes the registration back.
 
-2. **Chrome, Edge, Brave:** open `chrome://extensions` (`edge://extensions` in Edge),
+3. **Chrome, Edge, Brave:** open `chrome://extensions` (`edge://extensions` in Edge),
    switch on developer mode, choose **Load unpacked** and pick the `extension` folder.
    The key in `manifest.json` keeps the id at `jeemkeomifchlmkidbpoabilmknopjmm`, which
    the registered host expects.
 
-3. **Firefox:** open `about:debugging#/runtime/this-firefox`, choose **Load Temporary
+   Pin the eye of Argus to the toolbar.
+
+   **Firefox:** open `about:debugging#/runtime/this-firefox`, choose **Load Temporary
    Add-on…** and pick `extension\manifest.json`. A temporary add-on goes when Firefox
    closes. If sites are not closed, allow the extension to access all sites in
    `about:addons` → Argus → Permissions.
 
-4. Open the popup and add a site.
+4. **Check the link.** Within a minute, the page “Browsers” in Argus says “Connected” for
+   this browser, and a click on the eye shows the exit.
+
+To update the extension, put the new files into the same folder and press the reload
+button of Argus on the page of extensions. To remove it, use the same page. The rules stay
+in Argus.
 
 If the popup says that the browser started another copy of Argus, a host from before is
 still running. Argus has corrected the registration by then; reload the extension or
 restart the browser. The journal of Argus names the file.
+
+## Use
+
+**Add a rule.** Open the site, click the eye and choose **Add a site**. Or press “Add a
+site” on the page “Browsers” in Argus, which takes the current exit as the first one.
+From then on the site opens only at the exits in its rule.
+
+**Choose the exits.** A rule can name IP addresses, countries, or both; one that fits is
+enough. A country suits a tunnel that changes its address on the same server.
+
+**When a site is closed,** the browser shows a page of Argus that says why. Connect to an
+exit that fits, and the site opens by itself.
+
+| The page “Browsers” says | What it means |
+|---|---|
+| Connected | The extension gets the exit and the rules from Argus |
+| Connected · not protected itself | The same, but the browser is not among the protected apps. If your tunnel does not cover the whole system, add the browser on the page “Apps” |
+| Not connected | The extension is not installed, or the browser is closed |
+| Opens now | The exit fits the rule of the site |
+| Closed: the exit does not fit | Connect to another exit, or allow this one |
+| Closed: the exit is not known | Argus is checking the exit, or there is no protection |
+| Closed: no exit is allowed | The rule has neither an address nor a country |
+
+**Change or delete a rule** in Argus or in the popup. What the popup asks for has to be
+confirmed in the window of Argus if it opens anything. In Argus itself a click is enough.
 
 ## Settings of the browser
 
@@ -153,4 +196,3 @@ always does. A new language needs a folder in `_locales` and its code in `LANGUA
 - The time an exit was last in use is known only since Argus started.
 - Argus registers itself for the user only, which an organization can forbid by a policy
   of the browser.
-- The dashboard of Argus does not list the rules for sites yet, it only asks about them.

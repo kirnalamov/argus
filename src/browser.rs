@@ -313,6 +313,8 @@ pub trait Desk: Send + Sync {
     ) -> Result<(), String>;
     /// Whether a program is one of the protected apps.
     fn protects(&self, image: &Path) -> bool;
+    /// The extension of a browser has come to listen, or has gone.
+    fn listening(&self, browser: &Path, there: bool);
     /// A site that is no longer checked in one browser goes into the journal.
     fn off_here(&self, domain: &str, browser: &str);
 }

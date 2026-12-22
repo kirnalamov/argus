@@ -2,6 +2,7 @@
 
 mod add;
 mod apps;
+mod browsers;
 mod countries;
 mod firewall;
 mod overview;
@@ -17,6 +18,7 @@ pub use weak::Weaknesses;
 
 pub use add::ConsoleForm;
 pub use apps::NewIp;
+pub use browsers::BrowsersUi;
 pub use firewall::{Filter, FirewallUi};
 pub use overview::OverviewUi;
 pub(super) use overview::power_button;
@@ -231,7 +233,7 @@ const NO_NETWORK: Symbol = &[
     &[(3.0, 15.0), (15.0, 3.0)],
 ];
 
-const NAVIGATION: [(Tab, &str, Symbol); 5] = [
+const NAVIGATION: [(Tab, &str, Symbol); 6] = [
     (
         Tab::Overview,
         "Overview",
@@ -266,6 +268,22 @@ const NAVIGATION: [(Tab, &str, Symbol); 5] = [
                 (10.0, 15.0),
                 (10.0, 10.0),
             ],
+        ],
+    ),
+    (
+        Tab::Browsers,
+        "Browsers",
+        &[
+            &[
+                (2.0, 3.5),
+                (16.0, 3.5),
+                (16.0, 14.5),
+                (2.0, 14.5),
+                (2.0, 3.5),
+            ],
+            &[(2.0, 7.0), (16.0, 7.0)],
+            &[(4.5, 5.2), (5.0, 5.2)],
+            &[(6.7, 5.2), (7.2, 5.2)],
         ],
     ),
     (
@@ -399,6 +417,7 @@ impl Dashboard {
             match self.tab {
                 Tab::Overview => {}
                 Tab::Apps => self.apps(ui, state, actions),
+                Tab::Browsers => self.browsers(ui, state, actions),
                 Tab::Firewall => self.firewall(ui, state, actions),
                 Tab::Journal => self.journal(ui),
                 Tab::Settings => scroll(ui, "settings", |ui| self.settings(ui, state, actions)),
@@ -441,6 +460,7 @@ impl Dashboard {
             {
                 self.tab = tab;
                 self.adding = false;
+                self.new_ip = None;
             }
         }
 

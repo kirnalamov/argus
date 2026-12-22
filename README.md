@@ -32,9 +32,10 @@ newer version. Both can be switched off.
 - **Console programs**, such as `gemini`, `claude`, `aider` or `npm`: you add the command,
   and typing it in a terminal starts the program under protection, in the same window.
   Each one can have rules of its own, even when they all run on Node.js or Python.
-- **Sites in the browser** (in the works): an extension for Chrome, Edge and Firefox
-  opens chosen sites only at the exits you allow, and closes them at any other. See
-  [extension/README.md](extension/README.md).
+- **Sites in the browser.** An extension for Chrome, Edge, Brave and Firefox opens chosen
+  sites only at the exits you allow, and closes them at any other. The rules are on the
+  page “Browsers”. It needs Argus newer than 0.3.3; see
+  [how to install and use it](extension/README.md#install).
 - **Time zone and region** of Windows follow the country of the exit, and come back when
   you switch protection off.
 - **Windows Firewall in plain words.** What each program is allowed to do, ready-made

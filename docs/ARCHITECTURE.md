@@ -88,8 +88,9 @@ src/
   gui/fonts.rs                Geologica and Golos Text, built in
   gui/related.rs              the other executables of an app: services, workers, updaters
   gui/draft.rs                connection settings while they are being edited
-  gui/views.rs, gui/views/    the pages: overview, apps, firewall, journal, settings
+  gui/views.rs, gui/views/    the pages: overview, apps, browsers, firewall, journal, settings
   gui/views/processes.rs      the tree of an app's processes, opened from the overview
+  gui/views/browsers.rs       browsers with the extension, the rules for sites, how to install it
   gui/theme.rs                colors, fonts, controls, flags and app icons
   gui/firewall.rs             Windows Firewall model and the verdict per program
   gui/firewall/com.rs         reads and writes rules through COM, finds policy rules
@@ -611,6 +612,12 @@ twice as long after every further refusal in a row, up to 10 minutes. While the 
 asked, the host tells the extension so, and the extension waits longer than Argus does
 (150 seconds). What was asked is kept in its storage, since the popup closes as soon as
 the user turns to Argus.
+
+**The page “Browsers”.** It lists the installed browsers that Argus registers itself with,
+and any other whose extension listens. A browser counts as connected while a host of it
+holds a `watch` on the pipe. The rules can be added, changed and deleted there without a
+question, since only the user can click in that window. A new rule starts with the current
+exit; without a known one it allows nothing, so the site stays closed.
 
 **Which browser asks.** The exit of Argus is the browser's only if the browser goes
 through the tunnel too. For each connection Argus walks up from the host to the first

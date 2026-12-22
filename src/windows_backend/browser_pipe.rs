@@ -96,7 +96,15 @@ fn answer(pipe: OwnedHandle) {
         return;
     }
     match serde_json::from_str::<PipeRequest>(&line) {
-        Ok(PipeRequest::Watch) => watch(&*desk, &pipe, browser.as_ref()),
+        Ok(PipeRequest::Watch) => {
+            if let Some(browser) = &browser {
+                desk.listening(browser, true);
+            }
+            watch(&*desk, &pipe, browser.as_ref());
+            if let Some(browser) = &browser {
+                desk.listening(browser, false);
+            }
+        }
         Ok(PipeRequest::ChangeSite(change)) => {
             let mut asking = || {
                 write(PipeReply {

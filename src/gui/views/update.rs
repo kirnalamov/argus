@@ -121,8 +121,8 @@ impl Dashboard {
         }
     }
 
-    /// Only pages of the releases of Argus, which the check made sure of.
-    fn open_page(&mut self, ctx: &egui::Context, page: &str) {
+    /// Only pages of Argus: its releases, which the check made sure of, or fixed ones.
+    pub(super) fn open_page(&mut self, ctx: &egui::Context, page: &str) {
         #[cfg(windows)]
         if let Err(error) = crate::windows_backend::open_in_browser(page) {
             self.updates.error = Some(error.to_string());

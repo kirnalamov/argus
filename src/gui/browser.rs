@@ -92,6 +92,8 @@ struct Shared {
     /// Every executable of the protected apps.
     protected: RwLock<Vec<PathBuf>>,
     asks: Mutex<Sender<Ask>>,
+    /// The browsers whose extension listens now, once for every connection.
+    listening: Mutex<Vec<PathBuf>>,
     wake: Box<dyn Fn() + Send + Sync>,
 }
 
@@ -103,6 +105,7 @@ impl Browsers {
             snapshot: RwLock::new(None),
             protected: RwLock::new(Vec::new()),
             asks: Mutex::new(send),
+            listening: Mutex::default(),
             wake: Box::new(wake),
         });
         Self {
@@ -180,6 +183,20 @@ impl Browsers {
         checked.find(|exit| exit.ip == ip)?.country.clone()
     }
 
+    /// The browsers whose extension listens now.
+    pub fn connected(&self) -> Vec<PathBuf> {
+        self.shared
+            .listening
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// For the preview, which has no link to any browser.
+    pub fn preview_connected(&self, browser: PathBuf) {
+        self.shared.listening(&browser, true);
+    }
+
     pub fn asks(&self) -> Vec<Ask> {
         self.asks.try_iter().collect()
     }
@@ -233,6 +250,20 @@ impl Desk for Shared {
             .unwrap_or_else(PoisonError::into_inner)
             .iter()
             .any(|known| same_image(known, image))
+    }
+
+    fn listening(&self, browser: &Path, there: bool) {
+        let mut listening = self
+            .listening
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if there {
+            listening.push(browser.to_owned());
+        } else if let Some(index) = listening.iter().position(|b| same_image(b, browser)) {
+            listening.remove(index);
+        }
+        drop(listening);
+        (self.wake)();
     }
 
     fn off_here(&self, domain: &str, browser: &str) {
@@ -367,6 +398,18 @@ mod tests {
         )));
         publish(&mut browsers, &AgentState::stopped(), None);
         assert!(!desk.protects(Path::new(r"C:\Program Files\Mozilla Firefox\firefox.exe")));
+    }
+
+    #[test]
+    fn a_browser_is_connected_until_its_last_window_is_gone() {
+        let browsers = Browsers::new(|| {});
+        let chrome = Path::new(r"C:\chrome.exe");
+        browsers.shared.listening(chrome, true);
+        browsers.shared.listening(chrome, true);
+        browsers.shared.listening(chrome, false);
+        assert_eq!(browsers.connected(), [chrome]);
+        browsers.shared.listening(chrome, false);
+        assert!(browsers.connected().is_empty());
     }
 
     #[test]

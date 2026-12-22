@@ -197,6 +197,7 @@ fn run_with(backend: Arc<dyn SecurityBackend>, file: PathBuf, mode: Mode) -> Res
 enum Tab {
     Overview,
     Apps,
+    Browsers,
     Firewall,
     Journal,
     Settings,
@@ -235,6 +236,7 @@ struct Dashboard {
     /// A change of a site rule that the extension asked for and the user must confirm.
     site_question: Option<Question>,
     site_refusals: Refusals,
+    browsers_ui: views::BrowsersUi,
     desktop_ui: views::DesktopUi,
     screenshot: Option<OnScreenshot>,
     /// In the preview, when to take a picture by itself.
@@ -438,6 +440,7 @@ impl Dashboard {
             browsers: None,
             site_question: None,
             site_refusals: Refusals::default(),
+            browsers_ui: views::BrowsersUi::default(),
             desktop_ui: views::DesktopUi::default(),
             screenshot: None,
             shoot_at: None,
@@ -883,7 +886,7 @@ impl Dashboard {
 
 impl Dashboard {
     /// For working on the looks without clicking through: `ARGUS_PREVIEW_TAB` opens a
-    /// tab (`apps`, `firewall`, `journal`, `settings`), `ARGUS_PREVIEW_PICK` the app or
+    /// tab (`apps`, `browsers`, `firewall`, `journal`, `settings`), `ARGUS_PREVIEW_PICK` the app or
     /// the firewall entry of that name, `ARGUS_PREVIEW_DELETE_SITE` asks whether to
     /// delete the rule for that site, `ARGUS_PREVIEW_RESTORE` whether to go back to the
     /// firewall rules from before Argus, and with `ARGUS_SHOTS` a picture is taken after a
@@ -892,6 +895,7 @@ impl Dashboard {
         let wanted = std::env::var("ARGUS_PREVIEW_TAB").unwrap_or_default();
         self.tab = match wanted.as_str() {
             "apps" => Tab::Apps,
+            "browsers" => Tab::Browsers,
             "firewall" => Tab::Firewall,
             "journal" => Tab::Journal,
             "settings" => Tab::Settings,
@@ -901,6 +905,20 @@ impl Dashboard {
             let path = std::path::PathBuf::from(program);
             let name = firewall::program_name(&path, None);
             self.firewall_ui.open_program(path, name);
+        }
+        // Browsers that seem to be connected, by their files.
+        if let Some(paths) = std::env::var_os("ARGUS_PREVIEW_BROWSERS") {
+            let browsers = Browsers::new(|| {});
+            for path in std::env::split_paths(&paths) {
+                browsers.preview_connected(path);
+            }
+            self.browsers = Some(browsers);
+        }
+        if let Ok(site) = std::env::var("ARGUS_PREVIEW_ADD_SITE") {
+            self.preview_new_site(site);
+        }
+        if let Ok(number) = std::env::var("ARGUS_PREVIEW_BROWSER_HELP") {
+            self.preview_browser_help(number.parse().unwrap_or(0));
         }
         if std::env::var_os("ARGUS_PREVIEW_RESTORE").is_some() {
             self.firewall_ui.ask_to_restore();
@@ -1203,6 +1221,84 @@ mod tests {
             Answer::Asking => None,
             Answer::Done(result) => Some(result),
         })
+    }
+
+    /// Draws the window once and returns where each text is.
+    fn draw(rig: &mut Rig, events: Vec<egui::Event>) -> Vec<(String, egui::Pos2)> {
+        fn collect(shape: &egui::Shape, texts: &mut Vec<(String, egui::Pos2)>) {
+            match shape {
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| collect(s, texts)),
+                egui::Shape::Text(text) => {
+                    let middle = text.visual_bounding_rect().center();
+                    texts.push((text.galley.text().to_owned(), middle));
+                }
+                _ => {}
+            }
+        }
+        let size = egui::vec2(1280.0, 1000.0);
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+            events,
+            ..Default::default()
+        };
+        let mut actions = Vec::new();
+        let ctx = rig.ctx.clone();
+        let mut output = ctx.run_ui(input, |ui| rig.dashboard.show(ui, &mut actions));
+        output.textures_delta.clear();
+        for action in actions {
+            rig.perform(action);
+        }
+        let mut texts = Vec::new();
+        for clipped in &output.shapes {
+            collect(&clipped.shape, &mut texts);
+        }
+        texts
+    }
+
+    fn click(rig: &mut Rig, label: &str) {
+        draw(rig, Vec::new());
+        let texts = draw(rig, Vec::new());
+        let found = texts.iter().find(|(text, _)| text == label);
+        let pos = found
+            .unwrap_or_else(|| panic!("{label} is not in {texts:?}"))
+            .1;
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        draw(rig, vec![egui::Event::PointerMoved(pos)]);
+        draw(rig, vec![button(true)]);
+        draw(rig, vec![button(false)]);
+    }
+
+    #[test]
+    fn rules_for_sites_are_made_and_deleted_in_the_window() {
+        let mut rig = rig(Some(&config()));
+        theme::apply(&rig.ctx);
+        rig.dashboard.tips = Tips::default();
+        rig.dashboard.tab = Tab::Browsers;
+        click(&mut rig, "Add a site");
+        draw(
+            &mut rig,
+            vec![egui::Event::Text("https://GitHub.com/a".into())],
+        );
+        click(&mut rig, "Add");
+        let sites = rig.saved().sites;
+        assert_eq!(sites.len(), 1);
+        assert_eq!(
+            (&*sites[0].domain, sites[0].subdomains),
+            ("github.com", true)
+        );
+
+        click(&mut rig, "Only the address");
+        assert!(!rig.saved().sites[0].subdomains);
+
+        click(&mut rig, "Delete the rule");
+        assert_eq!(rig.saved().sites.len(), 1);
+        click(&mut rig, "Delete");
+        assert!(rig.saved().sites.is_empty());
     }
 
     #[test]
