@@ -6,7 +6,7 @@ in its settings (`[[site]]` in `config.toml`), and the extension asks it over na
 messaging. Without Argus the extension does not know the exit, so sites with rules stay
 closed and the others open as usual.
 
-**You need** Argus newer than 0.3.3, from the [releases](https://github.com/kirnalamov/argus/releases)
+**You need** Argus 0.4.0 or newer, from the [releases](https://github.com/kirnalamov/argus/releases)
 or built from this repository. Argus 0.3.3 and older do not know rules for sites: they
 have no link to the extension, and cannot read settings that contain such rules.
 

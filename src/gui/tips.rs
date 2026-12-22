@@ -32,6 +32,7 @@ enum Topic {
     Programs,
     Console,
     Exits,
+    Browsers,
     Power,
     CutOff,
     Clock,
@@ -40,12 +41,13 @@ enum Topic {
     Update,
 }
 
-const TOPICS: [Topic; 11] = [
+const TOPICS: [Topic; 12] = [
     Topic::Argus,
     Topic::Tunnel,
     Topic::Programs,
     Topic::Console,
     Topic::Exits,
+    Topic::Browsers,
     Topic::Power,
     Topic::CutOff,
     Topic::Clock,
@@ -59,6 +61,7 @@ impl Topic {
     fn changed(self) -> Version {
         match self {
             Self::Console => [0, 3, 1],
+            Self::Browsers => [0, 4, 0],
             Self::Update => [0, 2, 2],
             _ => ALL_CHANGED,
         }
@@ -71,6 +74,7 @@ impl Topic {
             Self::Programs => t!("Protect any program"),
             Self::Console => t!("Protect console programs"),
             Self::Exits => t!("Allow only certain IPs or a country"),
+            Self::Browsers => t!("Open sites only at the right exit"),
             Self::Power => t!("Switch protection with one button"),
             Self::CutOff => t!("Cut off the network for all"),
             Self::Clock => t!("Keep your own time in view"),
@@ -96,6 +100,9 @@ impl Topic {
             ),
             Self::Exits => t!(
                 "The program works only with the addresses you saved, or only from one country. With any other exit it freezes."
+            ),
+            Self::Browsers => t!(
+                "The extension for your browser comes with Argus. A site with a rule opens only at the exits you allow, otherwise the browser shows a page of Argus."
             ),
             Self::Power => t!(
                 "Green means that the exit is verified. Press the button to switch protection off, and again to switch it on."
@@ -126,6 +133,7 @@ impl Topic {
             Self::Programs => ([t!("Apps"), t!("Add an app")], Tab::Apps),
             Self::Console => ([t!("Add an app"), t!("Console program…")], Tab::Apps),
             Self::Exits => ([t!("Apps"), t!("Which IP it works with")], Tab::Apps),
+            Self::Browsers => ([t!("Browsers"), t!("How to install")], Tab::Browsers),
             Self::Power => ([t!("Overview"), t!("the round button")], Tab::Overview),
             Self::CutOff => (
                 [t!("At the bottom left"), t!("Cut off network")],
@@ -528,6 +536,32 @@ fn draw(painter: &Painter, pictures: &mut Pictures, stage: Rect, topic: Topic) {
                 words(painter, at, Align2::LEFT_CENTER, ip, 15.0, TEXT);
             }
         }
+        Topic::Browsers => {
+            light(GREEN);
+            let rect = centered(stage, 440.0, 132.0);
+            panel(painter, rect);
+            // Sites that are reserved for examples.
+            for (number, site, country, state, color) in [
+                (0.0, "example.com", "NL", t!("Opens now"), GREEN),
+                (
+                    1.0,
+                    "example.org",
+                    "DE",
+                    t!("Closed: the exit does not fit"),
+                    AMBER,
+                ),
+            ] {
+                let y = rect.top() + 33.0 + number * 66.0;
+                let flag = Rect::from_center_size(pos2(rect.left() + 38.0, y), vec2(28.0, 20.0));
+                pictures.paint_flag_on(painter, flag, country);
+                let at = pos2(flag.right() + 16.0, y);
+                words(painter, at, Align2::LEFT_CENTER, site, 15.0, TEXT);
+                let at = pos2(rect.right() - 24.0, y);
+                words(painter, at, Align2::RIGHT_CENTER, state, 14.0, color);
+            }
+            let ends = [rect.left_center(), rect.right_center()];
+            painter.line_segment(ends, Stroke::new(1.0, LINE));
+        }
         Topic::Power => views::power_button(painter, middle, GREEN, true),
         Topic::CutOff => {
             light(RED);
@@ -708,12 +742,23 @@ mod tests {
         std::fs::write(&file, "0.2.1").unwrap();
         let mut tips = Tips::new(Some(file.clone()));
         assert!(tips.news);
-        assert_eq!(tips.topics, [Topic::Console, Topic::Update]);
+        assert_eq!(
+            tips.topics,
+            [Topic::Console, Topic::Browsers, Topic::Update]
+        );
         std::fs::write(&file, "0.2.2").unwrap();
-        assert_eq!(Tips::new(Some(file.clone())).topics, [Topic::Console]);
+        assert_eq!(
+            Tips::new(Some(file.clone())).topics,
+            [Topic::Console, Topic::Browsers]
+        );
         // The card came after its feature.
         std::fs::write(&file, "0.3.0").unwrap();
-        assert_eq!(Tips::new(Some(file.clone())).topics, [Topic::Console]);
+        assert_eq!(
+            Tips::new(Some(file.clone())).topics,
+            [Topic::Console, Topic::Browsers]
+        );
+        std::fs::write(&file, "0.3.3").unwrap();
+        assert_eq!(Tips::new(Some(file.clone())).topics, [Topic::Browsers]);
         // From the settings, all of them.
         tips.open();
         assert!(!tips.news && tips.topics.len() == TOPICS.len());
